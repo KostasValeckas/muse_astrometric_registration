@@ -65,18 +65,22 @@ Rotation angles
 Optical flow outlier rejection
 ------------------------------
 
-* **OpticalFlow rejects most of its flow vectors on real data.** The adaptive
-  :ref:`outlier threshold <outliers>` is 3 robust sigmas of the residuals,
-  clipped to an upper limit of 0.5 px (``residual_threshold``), which was tuned on synthetic frames, where
-  the TV-L1 residuals scatter by ~0.07 px. On real MUSE data they scatter by
-  ~0.26 px, so the upper limit sets the threshold in ~95% of the fits, and the
-  rejected vectors are part of one broad residual distribution rather than a
-  separate population of outliers. Over ~7400 fits (18 galaxies), the median
-  fraction of vectors kept is 26% (22% for science alignments, 30% for dither
-  alignments), and 6% in the worst 5% of the fits. The translations still agree
-  with the other methods within ~0.2 px, but the bootstrap errors of OpticalFlow,
-  which only resample the kept vectors, are likely too small. A higher upper limit
-  has not been tested yet.
+* **The OpticalFlow outlier threshold was relaxed, but not yet tested on a large
+  dataset.** The adaptive :ref:`outlier threshold <outliers>` is 3 robust sigmas of
+  the residuals, clipped to an upper limit. That limit used to be 0.5 px, tuned on
+  synthetic frames, where the TV-L1 residuals scatter by ~0.07 px. In the big test
+  run (~7000 fits, 18 galaxies) it set the threshold in ~95% of the fits and only
+  ~25% of the flow vectors were kept: the kept vectors have a core scatter of
+  ~0.35 px per axis, so 0.5 px cut at ~1.4 sigma (the residuals also have a real
+  tail of bad vectors, which the threshold should remove).
+
+  The upper limit is now 1.0 px (``residual_threshold_max``). On the
+  :ref:`worked example <worked_example>` ~80% of the vectors are kept, the
+  forward / reverse round trips improve (0.002-0.027 px instead of
+  0.011-0.052 px), the results move by 0.02-0.09 px and agree slightly better with
+  ``FFT`` and ``PointSources``, and the bootstrap errors grow by ~1.5x. An upper
+  limit of 1.5 px gave the same results within 0.02 px. The big test run has not
+  been repeated with the new limit.
 
 .. _known_limitations_units:
 

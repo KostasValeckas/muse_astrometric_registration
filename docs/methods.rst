@@ -81,10 +81,11 @@ the fitted rigid model, the residual flow and the residual vectors.
 
     ``flow_field_*.png`` for dither 2 to the reference of the :ref:`worked example
     <worked_example>`. **Top left:** the measured flow vectors, with the outliers
-    in red (1479 of 3249 vectors are inliers). **Top right:** the fitted rigid model
+    in red (2597 of 3249 vectors are inliers). **Top right:** the fitted rigid model
     on the same arrow scale (~7 px shift). **Bottom:** the residual flow of the
-    inliers (rms 0.32 px) and the residual vectors with the 0.5 px threshold. The
-    title gives the result and the control-shift check (recovered within 0.04 px).
+    inliers (rms 0.53 px) and the residual vectors with the inlier threshold
+    (1.0 px: 3 sigma = 1.14 px, clipped to the upper limit). The title gives the
+    result and the control-shift check (recovered within 0.013 px).
 
 Because TV-L1 can fail silently (flow frozen at zero, which is perfectly smooth and
 passes the forward/reverse consistency check):
@@ -97,8 +98,12 @@ passes the forward/reverse consistency check):
   recovered error.
 
 Outliers are rejected with an adaptive threshold (see :ref:`outliers`), limits
-[0.05, 0.5] px (TV-L1 residuals scatter by ~0.07 px on synthetic frames, but by
-~0.26 px on real data, see :ref:`known limitations <known_limitations>`).
+[0.05, 1.0] px (``residual_threshold_min``, ``residual_threshold_max``). The first,
+rough step (RANSAC) keeps a fixed 0.5 px (``residual_threshold``). The upper limit
+used to be 0.5 px, tuned on synthetic frames where the TV-L1 residuals scatter by
+~0.07 px per axis; on real MUSE data the core of the residuals scatters by
+~0.35-0.4 px, so 0.5 px cut at ~1.4 sigma and kept only ~25% of the vectors (see
+:ref:`known limitations <known_limitations>`).
 
 .. _method_fft:
 

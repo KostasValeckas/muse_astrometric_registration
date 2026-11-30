@@ -6552,6 +6552,7 @@ class OpticalFlow(AligmentMethod):
         residual_threshold=0.5,
         residual_sigma=3.0,
         residual_threshold_min=0.05,
+        residual_threshold_max=1.0,
         bootstrap_tiles=5,
         bootstrap_samples=200,
         bootstrap_seed=1,
@@ -6596,17 +6597,25 @@ class OpticalFlow(AligmentMethod):
         residual_threshold : float
             Fixed inlier threshold in pixels of the first, rough step (RANSAC,
             or the distance to the median flow vector for a translation-only
-            fit), default 0.5 (spacepylot's RANSAC default). In the refinement
-            it is the upper limit of the adaptive threshold.
+            fit), default 0.5 (spacepylot's RANSAC default).
 
         residual_sigma : float
             Adaptive inlier threshold of the refinement, in robust sigmas of
             the residual scatter (default 3), see
             `stats.robust_residual_threshold`. Clipped to
-            [`residual_threshold_min`, `residual_threshold`].
+            [`residual_threshold_min`, `residual_threshold_max`].
 
         residual_threshold_min : float
             Lower limit of the adaptive threshold in pixels (default 0.05).
+
+        residual_threshold_max : float
+            Upper limit of the adaptive threshold in pixels (default 1.0).
+            It used to be `residual_threshold` (0.5 px), tuned on synthetic
+            frames (TV-L1 residual scatter ~0.07 px per axis). On real MUSE
+            data (big test run, ~7000 fits) the core of the residuals scatters
+            by ~0.35 px per axis, so 0.5 px cut at ~1.4 sigma: it set the
+            threshold in ~95% of the fits and only ~25% of the vectors were
+            kept. 1.0 px is ~3 sigma of that core.
 
         bootstrap_tiles : int
             The frame is split into bootstrap_tiles x bootstrap_tiles tiles,
@@ -6635,6 +6644,12 @@ class OpticalFlow(AligmentMethod):
         self.residual_threshold = residual_threshold
         self.residual_sigma = residual_sigma
         self.residual_threshold_min = residual_threshold_min
+        self.residual_threshold_max = residual_threshold_max
+        if self.residual_threshold_max < self.residual_threshold_min:
+            raise ValueError(
+                f"residual_threshold_max ({residual_threshold_max}) must not be "
+                f"smaller than residual_threshold_min ({residual_threshold_min})"
+            )
         self.bootstrap_tiles = bootstrap_tiles
         self.bootstrap_samples = bootstrap_samples
         self.bootstrap_seed = bootstrap_seed
@@ -6763,11 +6778,11 @@ class OpticalFlow(AligmentMethod):
            10 times). The threshold is `residual_sigma` robust sigmas of the
            residual lengths of the current inliers
            (`stats.robust_residual_threshold`), clipped to
-           [`residual_threshold_min`, `residual_threshold`]: the fixed 0.5 px
-           of the rough step is a ~7 sigma cut for typical TV-L1 residuals
-           (~0.07 px per axis) and lets vectors with a systematic error of
-           several tenths of a pixel into the fit, against reported errors of
-           ~0.005 px. Rejected vectors can come back in a later pass.
+           [`residual_threshold_min`, `residual_threshold_max`]: a fixed cut
+           means a different thing for every frame pair (the fixed 0.5 px of
+           the rough step is a ~7 sigma cut on synthetic frames, ~0.07 px per
+           axis, but only ~1.4 sigma on real MUSE data, ~0.35 px per axis).
+           Rejected vectors can come back in a later pass.
            The final fit is a plain least-squares fit of the inliers, which is
            also what the bootstrap refits, so the bootstrap is centred on the
            reported result.
@@ -6864,7 +6879,7 @@ class OpticalFlow(AligmentMethod):
                 res[inliers],
                 n_sigma=self.residual_sigma,
                 minimum=self.residual_threshold_min,
-                maximum=self.residual_threshold,
+                maximum=self.residual_threshold_max,
             )
             new_inliers = res < threshold
 
@@ -6889,7 +6904,7 @@ class OpticalFlow(AligmentMethod):
                 f"Optical flow fit: {int(inliers.sum())}/{int(finite.sum())} inliers "
                 f"(threshold {threshold:.3f} px = {self.residual_sigma:g} x sigma "
                 f"{sigma:.3f} px, clipped to [{self.residual_threshold_min:g}, "
-                f"{self.residual_threshold:g}]), "
+                f"{self.residual_threshold_max:g}]), "
                 f"tx = {tx:.4f}, ty = {ty:.4f}"
                 + (f", rot = {rot:.5f} degrees" if rotation else " (translation only)")
             )
@@ -7231,7 +7246,7 @@ class OpticalFlow(AligmentMethod):
            (a region pulling one way, a radial pattern) shows what the rigid
            model does not describe: a bad region, distortion, a scale change.
         4. Residual vectors of all points in the (dx, dy) plane, with the
-           adaptive inlier threshold and its upper limit `residual_threshold`
+           adaptive inlier threshold and its upper limit `residual_threshold_max`
            as circles.
 
         Only up to 25 x 25 arrows are drawn (a regular subset of the grid);
@@ -7447,18 +7462,18 @@ class OpticalFlow(AligmentMethod):
             ax_scatter.add_patch(
                 plt.Circle(
                     (0, 0),
-                    self.residual_threshold,
+                    self.residual_threshold_max,
                     fill=False,
                     color="gray",
                     linestyle=":",
-                    label=f"upper limit ({self.residual_threshold:g} px)",
+                    label=f"upper limit ({self.residual_threshold_max:g} px)",
                 )
             )
             ax_scatter.axhline(0, color="gray", linewidth=0.8)
             ax_scatter.axvline(0, color="gray", linewidth=0.8)
 
             # range: the threshold circle and the inliers, outliers may be far off
-            limit = 1.5 * self.residual_threshold
+            limit = 1.5 * self.residual_threshold_max
             ax_scatter.set_xlim(-limit, limit)
             ax_scatter.set_ylim(-limit, limit)
             ax_scatter.set_aspect("equal")

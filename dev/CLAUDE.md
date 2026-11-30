@@ -92,7 +92,7 @@ Install the package in editable mode from the repository root (`pip install -e .
 root:
 
 ```bash
-# worked example / smoke test (~19 min on a laptop, mostly the FFT stage)
+# worked example / smoke test (~15-20 min on a laptop, mostly the FFT stage)
 muse_astrometric_registration_hybrid dev/NGC1365_short.json \
     dev/NGC1365_short/NGC1365_Rc_flux_nosky_cutout_P01.fits \
     --input_dir dev/NGC1365_short --output_dir NGC1365_short_HYBRID --plot_headless
@@ -188,9 +188,11 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   old metric for comparisons. Do not go back to per-frame normalisation. Verified
   on NGC3596 pointing 2 and the worked example only; the big run has not been
   repeated with the fix.
-- OpticalFlow keeps only ~26% of its flow vectors on real data: the outlier
-  threshold is capped at 0.5 px (`residual_threshold`), tuned on synthetic data
-  (residual scatter ~0.07 px), while real data scatter by ~0.26 px.
+- OpticalFlow outlier threshold: the upper limit of the adaptive threshold is
+  `residual_threshold_max` (1.0 px); the RANSAC step keeps `residual_threshold`
+  (0.5 px). The old limit of 0.5 px (tuned on synthetic data, residual scatter
+  ~0.07 px) kept only ~25% of the vectors on real data (core scatter ~0.35 px).
+  Checked on the worked example only, not on the big run.
 - Some WFI references have `BUNIT = 'mJy'` with data in microJansky
   (`ZUNIT = 'micro Jansky'`); `--scale-ref` checks FLUX_SCALE before the alignment
   and fixes this known case, otherwise stops. The alignment itself is unit
