@@ -1317,7 +1317,23 @@ def main():
         "as --ref_unit of the pipeline. Default: BUNIT.",
     )
 
+    parser.add_argument(
+        "--n_cores",
+        type=int,
+        default=None,
+        help="Maximum number of CPU cores (threads) to use. By default the numerical "
+        "libraries (numpy / scipy) use all cores of the machine, also on a cluster "
+        "node where the job was given fewer. Default: no limit.",
+    )
+
     args = parser.parse_args()
+
+    # before the heavy imports, see logger.limit_cores
+    from muse_astrometric_registration.logger import limit_cores
+
+    if args.n_cores is not None and args.n_cores < 1:
+        parser.error("--n_cores must be at least 1")
+    limit_cores(args.n_cores)
 
     import matplotlib
 

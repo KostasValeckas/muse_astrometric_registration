@@ -135,6 +135,11 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   chosen (`--plot_headless`).
 - A new command needs a `main()` and an entry in `console_scripts` in
   `setup.cfg`; dependencies go into `install_requires` there (minimum versions).
+- `--n_cores`: every command calls `logger.limit_cores(args.n_cores)` right after
+  `parse_args()`, before the heavy imports (environment variables for libraries
+  loaded later, threadpoolctl for the ones already loaded, e.g. numpy imported by
+  the command module). The code itself is single threaded; do not add parallel
+  code without honouring this limit.
 
 ## Invariants that are easy to break
 

@@ -38,6 +38,7 @@ sep==1.4.1
 setuptools==83.0.0
 six==1.17.0
 slicerator==1.1.0
+threadpoolctl==3.8.0
 tifffile==2026.9.15
 toolz==1.1.0
 typing_extensions==4.16.0

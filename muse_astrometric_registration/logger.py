@@ -113,6 +113,57 @@ def format_elapsed(seconds):
     return f"{secs:.1f} s"
 
 
+# environment variables read by the thread pools of the numerical libraries
+# (OpenMP, OpenBLAS, MKL, Apple Accelerate, numexpr) when they are loaded
+THREAD_LIMIT_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
+
+
+def limit_cores(n_cores):
+    """
+    Limit the number of CPU cores (threads) the run uses (`--n_cores`).
+
+    The pipeline itself runs in one thread; the cores are used by the thread
+    pools of the numerical libraries (OpenBLAS / MKL of numpy and scipy,
+    OpenMP), which by default start one thread per core of the machine, also
+    on a cluster node where the job was given fewer. Two steps, since some
+    libraries are already loaded when the command line is read (e.g. numpy,
+    imported by the command module) and others only later:
+
+    1. Set the environment variables in `THREAD_LIMIT_VARIABLES`, read by the
+       libraries that are loaded from now on.
+    2. Limit the thread pools of the libraries that are already loaded, with
+       threadpoolctl. The limits stay for the whole run.
+
+    Call it right after the command line is parsed, before the heavy imports.
+
+    Parameters
+    ----------
+    n_cores : int or None
+        Maximum number of threads per thread pool. None: no limit (the default
+        of the libraries).
+    """
+    import os
+
+    if n_cores is None:
+        return
+
+    if n_cores < 1:
+        raise ValueError(f"--n_cores must be at least 1, got {n_cores}.")
+
+    for variable in THREAD_LIMIT_VARIABLES:
+        os.environ[variable] = str(n_cores)
+
+    from threadpoolctl import threadpool_limits
+
+    threadpool_limits(limits=n_cores)
+
+
 def log_run_environment(logger):
     """
     Log what is needed to reproduce / debug a run: the git commit of the code
@@ -184,6 +235,22 @@ def log_run_environment(logger):
         except Exception:
             versions.append(f"{package} ?")
     logger.info("Packages: " + ", ".join(versions))
+
+    # threads per thread pool of the loaded numerical libraries (--n_cores)
+    try:
+        from threadpoolctl import threadpool_info
+
+        pools = threadpool_info()
+        if pools:
+            logger.info(
+                "Thread pools: "
+                + ", ".join(
+                    f"{pool['internal_api']} {pool['num_threads']} threads"
+                    for pool in pools
+                )
+            )
+    except Exception:
+        logger.info("Thread pools: unknown")
 
     logger.info(f"Command line: {' '.join(sys.argv)}")
     logger.info(f"Working directory: {os.getcwd()}")

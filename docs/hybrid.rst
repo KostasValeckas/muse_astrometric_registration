@@ -75,11 +75,19 @@ Flags
       --ref_filter REF_FILTER
                             Default is WFI_BB.
       --ref_unit REF_UNIT   Unit of the reference (e.g. uJy), used instead of its BUNIT.
+      --n_cores N_CORES     Maximum number of CPU cores (threads) to use. By default the
+                            numerical libraries (numpy / scipy) use all cores of the
+                            machine. Default: no limit.
 
 See :ref:`alignment methods <methods>`, :ref:`angle scan <angle_scan>`,
 :ref:`dither alignment <dithers>` (dither modes, ``--distance_threshold``) and
 :ref:`reference flux scaling <scale_ref>` (``--scale-ref``, ``--ref_filter``,
 ``--ref_unit``).
+
+On a cluster, set ``--n_cores`` to the number of cores the job was given (e.g.
+``--n_cores $SLURM_CPUS_PER_TASK`` with SLURM): otherwise numpy and scipy start one
+thread per core of the whole node. The log lists the threads of every thread pool
+at the start ("Thread pools: ...").
 
 Output directory
 ----------------
