@@ -186,9 +186,19 @@ def make_table_entry(
 # OFFSET table: reference = FLUX_SCALE * (MUSE + BACKGROUND)
 FLUX_COLUMNS = ["FLUX_SCALE", "BACKGROUND"]
 
+# quality of every result: GOOD / SUBOPTIMAL (forward / reverse round trip
+# between the distance threshold and the fail threshold) / INCONSISTENT (only
+# with write_inconsistent) / NONE, and the round-trip distance (pixels)
+QUALITY_COLUMNS = ["ALIGNMENT_QUALITY", "ROUNDTRIP_DISTANCE"]
+
 
 def write_final_results(
-    output_table, method_name="", path=".", logger=None, flux_columns=None
+    output_table,
+    method_name="",
+    path=".",
+    logger=None,
+    flux_columns=None,
+    quality_columns=None,
 ):
     """
     Writes the final results to a FITS table file.
@@ -210,6 +220,12 @@ def write_final_results(
     flux_columns : list of tuples, optional
         (FLUX_SCALE, BACKGROUND) for every row of `output_table`. If given, they
         are written as the columns ``FLUX_COLUMNS`` after the alignment columns.
+
+    quality_columns : list of tuples, optional
+        (ALIGNMENT_QUALITY, ROUNDTRIP_DISTANCE) for every row of
+        `output_table`: GOOD / SUBOPTIMAL / INCONSISTENT / NONE, and the
+        forward / reverse round-trip distance in pixels (NaN without a
+        result). If given, they are written as the columns ``QUALITY_COLUMNS``.
     """
 
     # integer columns cannot hold None (a header entry missing in a file, or
@@ -252,6 +268,19 @@ def write_final_results(
                 [np.nan if v[k] is None else v[k] for v in flux_columns],
                 dtype=np.float64,
             )
+
+    if quality_columns is not None:
+        if len(quality_columns) != len(output_table):
+            raise ValueError(
+                f"{len(quality_columns)} quality entries for {len(output_table)} rows."
+            )
+        table[QUALITY_COLUMNS[0]] = np.array(
+            [str(q) for q, _ in quality_columns], dtype="U12"
+        )
+        table[QUALITY_COLUMNS[1]] = np.array(
+            [np.nan if d is None else d for _, d in quality_columns],
+            dtype=np.float64,
+        )
 
     if logger:
         logger.info(f"Writing final results to {path}")

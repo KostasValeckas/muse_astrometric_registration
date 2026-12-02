@@ -13,7 +13,8 @@ Order of execution:
    without initial guess. Angle scan is on by default for the primary.
 
 3. The final table is constructed from the tables written to disk, per exposure:
-   primary if it exists, secondary if it exists, tertiary if it exists, or None
+   the first good result (ALIGNMENT_QUALITY GOOD) in the order primary,
+   secondary, tertiary; if none is good, the first sub-optimal one; else None
    values. An extra column ALIGNMENT_METHOD shows what method has been used.
 
 4. The science difference images that correspond to every reported result in
@@ -43,6 +44,10 @@ VALUE_COLUMNS = [
 # flux normalisation columns (only with --scale-ref), taken from the same
 # method as the alignment values (they are fitted with its offsets)
 FLUX_COLUMNS = ["FLUX_SCALE", "BACKGROUND"]
+
+# quality columns (ALIGNMENT_QUALITY, ROUNDTRIP_DISTANCE), from the same method
+QUALITY_COLUMN = "ALIGNMENT_QUALITY"
+ROUNDTRIP_COLUMN = "ROUNDTRIP_DISTANCE"
 
 # name of the method column in the hybrid table
 METHOD_COLUMN = "ALIGNMENT_METHOD"
@@ -86,9 +91,12 @@ def merge_results(results, logger=None):
     -------
     merged : astropy.table.Table
         Same columns as the per-method tables, plus `METHOD_COLUMN`. For every
-        row, the values are taken from the first method with finite values; if
-        none has them, the values are NaN and the method is "None". The
-        `FLUX_COLUMNS` (if present) are taken from the same method; rows
+        row, the values are taken from the first method (in priority order)
+        with finite values and a good result (`QUALITY_COLUMN` GOOD; tables
+        without the column count as good); if none is good, from the first
+        method with finite values (a sub-optimal result); if none has them, the
+        values are NaN and the method is "None". The `FLUX_COLUMNS` and the
+        quality columns (if present) are taken from the same method; rows
         without a result keep those of the first available table.
 
     roles_used : list
@@ -117,10 +125,17 @@ def merge_results(results, logger=None):
     methods_used = []
     roles_used = []
 
+    def quality(table, row):
+        """ALIGNMENT_QUALITY of a row (GOOD if the table has no such column)."""
+        if QUALITY_COLUMN not in table.colnames:
+            return "GOOD"
+        return str(table[QUALITY_COLUMN][row]).strip()
+
     for row in range(len(merged)):
 
         method_used = "None"
         role_used = None
+        candidates = []
 
         for role, name, table in available:
 
@@ -136,18 +151,33 @@ def merge_results(results, logger=None):
             values = [table[column][row] for column in VALUE_COLUMNS]
 
             if np.all(np.isfinite(values)):
-                for column, value in zip(VALUE_COLUMNS, values):
-                    merged[column][row] = value
-                for column in FLUX_COLUMNS:
-                    if column in merged.colnames and column in table.colnames:
-                        merged[column][row] = table[column][row]
-                method_used = name
-                role_used = role
-                break
+                candidates.append((role, name, table))
+
+        # a good result first, else the first sub-optimal (or other) one
+        good = [c for c in candidates if quality(c[2], row) == "GOOD"]
+        chosen = good[0] if good else (candidates[0] if candidates else None)
+
+        if chosen is not None:
+            role_used, method_used, table = chosen
+            for column in VALUE_COLUMNS:
+                merged[column][row] = table[column][row]
+            for column in FLUX_COLUMNS + [QUALITY_COLUMN, ROUNDTRIP_COLUMN]:
+                if column in merged.colnames and column in table.colnames:
+                    merged[column][row] = table[column][row]
+            if candidates and chosen is not candidates[0] and logger:
+                logger.info(
+                    f"Row {row} (DATE_OBS {merged['DATE_OBS'][row]}): "
+                    f"{candidates[0][1]} is {quality(candidates[0][2], row)}, using "
+                    f"the good result of {method_used} instead."
+                )
 
         if method_used == "None":
             for column in VALUE_COLUMNS:
                 merged[column][row] = np.nan
+            if QUALITY_COLUMN in merged.colnames:
+                merged[QUALITY_COLUMN][row] = "NONE"
+            if ROUNDTRIP_COLUMN in merged.colnames:
+                merged[ROUNDTRIP_COLUMN][row] = np.nan
 
             if logger:
                 logger.warning(
@@ -156,9 +186,16 @@ def merge_results(results, logger=None):
                 )
 
         elif logger:
-            logger.info(
-                f"Row {row} (DATE_OBS {merged['DATE_OBS'][row]}): using {method_used}."
-            )
+            row_quality = quality(chosen[2], row)
+            if row_quality == "GOOD":
+                logger.info(
+                    f"Row {row} (DATE_OBS {merged['DATE_OBS'][row]}): using {method_used}."
+                )
+            else:
+                logger.warning(
+                    f"Row {row} (DATE_OBS {merged['DATE_OBS'][row]}): using "
+                    f"{method_used}, {row_quality} (no method has a good result)."
+                )
 
         methods_used.append(method_used)
         roles_used.append(role_used)
@@ -309,7 +346,17 @@ def main():
         "--distance_threshold",
         type=float,
         default=0.10,
-        help="The distance threshold for consistency checks. Default is 0.10.",
+        help="Round-trip distance (pixels) up to which a forward / reverse pair is "
+        "good. Default is 0.10.",
+    )
+
+    parser.add_argument(
+        "--fail_threshold",
+        type=float,
+        default=1.0,
+        help="Round-trip distance (pixels) above which an alignment fails. Between "
+        "--distance_threshold and this, the result is written but marked as "
+        "SUBOPTIMAL (output table, QA plots, log). Default is 1.0.",
     )
 
     parser.add_argument(
@@ -402,6 +449,9 @@ def main():
         parser.error("--n_cores must be at least 1")
     limit_cores(args.n_cores)
 
+    if args.fail_threshold < args.distance_threshold:
+        parser.error("--fail_threshold must be at least --distance_threshold")
+
     import matplotlib
 
     if args.plot_headless:
@@ -487,6 +537,7 @@ def main():
             output_dir=output_dirs[role],
             aligment_method=switcher[method_name],
             distance_threshold=args.distance_threshold,
+            fail_threshold=args.fail_threshold,
             skip_rotation_estimation=args.skip_rotation_estimation,
             scan_for_angles=scan_for_angles,
             dither_mode=dither_mode,
@@ -529,6 +580,7 @@ def main():
         output_dir=output_dirs["primary"],
         aligment_method=switcher[args.primary],
         distance_threshold=args.distance_threshold,
+        fail_threshold=args.fail_threshold,
         skip_rotation_estimation=args.skip_rotation_estimation,
         scan_for_angles=not args.no_primary_angle_scan,
         initial_guess_sources=[

@@ -79,13 +79,76 @@ def _image_centre(shape):
     return ((shape[1] - 1) / 2.0, (shape[0] - 1) / 2.0)
 
 
+# ----------------------------------------------------------------------------
+# Status codes of the dither and science tables
+# ----------------------------------------------------------------------------
+# The forward / reverse round trip of an alignment (see `_roundtrip_distance`)
+# decides its quality: up to `distance_threshold` (default 0.1 px) good, up to
+# `fail_threshold` (default 1 px) sub-optimal (written with a warning), beyond
+# that inconsistent (not written).
+STATUS_OK = 1.0  # direct, round trip <= distance_threshold
+STATUS_SUBOPTIMAL = 0.9  # direct, distance_threshold < round trip <= fail_threshold
+STATUS_INCONSISTENT = 0.7  # round trip > fail_threshold, or only one direction
+STATUS_COMPOSED = 0.5  # composed / mirrored from good links
+STATUS_COMPOSED_SUBOPTIMAL = 0.4  # composed through a sub-optimal link or anchor
+STATUS_FAILED = 0.0
+
+DIRECT_STATUSES = (STATUS_OK, STATUS_SUBOPTIMAL)
+SUBOPTIMAL_STATUSES = (STATUS_SUBOPTIMAL, STATUS_COMPOSED_SUBOPTIMAL)
+USABLE_STATUSES = (
+    STATUS_OK,
+    STATUS_SUBOPTIMAL,
+    STATUS_COMPOSED,
+    STATUS_COMPOSED_SUBOPTIMAL,
+)
+
+# values of the ALIGNMENT_QUALITY column of the output table
+QUALITY_GOOD = "GOOD"
+QUALITY_SUBOPTIMAL = "SUBOPTIMAL"
+QUALITY_INCONSISTENT = "INCONSISTENT"  # only with write_inconsistent
+QUALITY_NONE = "NONE"  # no result
+
+
 def _is_usable_alignment(status):
     """
     A dither-to-dither / science entry may be used as a link in a composition
-    only if it was measured (1) or derived consistently (0.5). Failed (0) and
-    inconsistent (0.7) entries are excluded.
+    (and written to the output table) if it was measured (1, 0.9) or composed
+    (0.5, 0.4). Failed (0) and inconsistent (0.7) entries are excluded.
     """
-    return status == 1 or status == 0.5
+    return status in USABLE_STATUSES
+
+
+def _quality_of(status):
+    """ALIGNMENT_QUALITY of a status code (see the status codes above)."""
+    if status in (STATUS_OK, STATUS_COMPOSED):
+        return QUALITY_GOOD
+    if status in SUBOPTIMAL_STATUSES:
+        return QUALITY_SUBOPTIMAL
+    if status == STATUS_INCONSISTENT:
+        return QUALITY_INCONSISTENT
+    return QUALITY_NONE
+
+
+def _mean_of_directions(forward, reverse, centre):
+    """
+    Combine a forward alignment and its reverse (both (tx, ty, rot_deg)):
+    the reverse is inverted (the inverse of a rotation about the centre is not
+    (-tx, -ty, -rot)), and the result is the mean of the two estimates, with
+    the error of every parameter = half their difference (the standard error of
+    the mean of two estimates).
+
+    Returns
+    -------
+    (tx, ty, rot), (tx_err, ty_err, rot_err)
+    """
+    inverted = matrix_to_parameters(
+        inverse_transformation(transformation_matrix(*reverse, centre)), centre
+    )
+    forward = np.asarray(forward, dtype=float)
+    inverted = np.asarray(inverted, dtype=float)
+    mean = 0.5 * (forward + inverted)
+    errors = 0.5 * np.abs(forward - inverted)
+    return tuple(float(v) for v in mean), tuple(float(v) for v in errors)
 
 
 def _check_points(shape):
@@ -172,11 +235,15 @@ def _shortest_direct_path(sources, goal, n, is_link):
 
 def _science_status(success, composed, composed_from):
     """(label, colour) for the science-vs-reference QA panels."""
+    if composed and success == STATUS_COMPOSED_SUBOPTIMAL:
+        return f"SUB-OPTIMAL, COMPOSED from {composed_from}", "violet"
     if composed:
         return f"COMPOSED from {composed_from}", "goldenrod"
-    if success == 1:
+    if success == STATUS_OK:
         return "SUCCESS", "green"
-    if success == 0.7:
+    if success == STATUS_SUBOPTIMAL:
+        return "SUB-OPTIMAL", "violet"
+    if success == STATUS_INCONSISTENT:
         return "INCONSISTENT", "orangered"
     return "FAILURE", "red"
 
@@ -188,23 +255,27 @@ NOT_ATTEMPTED = -1.0
 
 STATUS_COLORS = {
     NOT_ATTEMPTED: "lightgray",
-    0: "red",
-    1: "green",
-    0.5: "yellow",
-    0.7: "orange",
-}  # not attempted # failed  # success  # composed # inconsistent
+    STATUS_FAILED: "red",
+    STATUS_COMPOSED_SUBOPTIMAL: "plum",
+    STATUS_COMPOSED: "yellow",
+    STATUS_INCONSISTENT: "orange",
+    STATUS_SUBOPTIMAL: "violet",
+    STATUS_OK: "green",
+}
 
 
 cmap = ListedColormap(
     [
         STATUS_COLORS[NOT_ATTEMPTED],
-        STATUS_COLORS[0],
-        STATUS_COLORS[0.5],
-        STATUS_COLORS[0.7],
-        STATUS_COLORS[1],
+        STATUS_COLORS[STATUS_FAILED],
+        STATUS_COLORS[STATUS_COMPOSED_SUBOPTIMAL],
+        STATUS_COLORS[STATUS_COMPOSED],
+        STATUS_COLORS[STATUS_INCONSISTENT],
+        STATUS_COLORS[STATUS_SUBOPTIMAL],
+        STATUS_COLORS[STATUS_OK],
     ]
 )
-norm = BoundaryNorm([-1.5, 0, 0.5, 0.7, 1, 1.5], cmap.N)
+norm = BoundaryNorm([-1.5, 0, 0.4, 0.5, 0.7, 0.9, 1, 1.5], cmap.N)
 
 
 # ============================================================================
@@ -308,16 +379,26 @@ def _draw_dither_matrix(ax, matrix, title, n, text_fn, status=False, **imshow_kw
                 )
     elif status:
         names = {
-            0: "failed",
-            0.5: "composed",
-            0.7: "inconsistent",
-            1: "ok",
+            STATUS_FAILED: "failed",
+            STATUS_COMPOSED: "composed",
+            STATUS_COMPOSED_SUBOPTIMAL: "composed, sub-optimal",
+            STATUS_INCONSISTENT: "inconsistent",
+            STATUS_SUBOPTIMAL: "sub-optimal",
+            STATUS_OK: "ok",
             NOT_ATTEMPTED: "not attempted",
         }
         ax.legend(
             handles=[
                 Patch(facecolor=STATUS_COLORS[k], label=names[k])
-                for k in (1, 0.5, 0.7, 0, NOT_ATTEMPTED)
+                for k in (
+                    STATUS_OK,
+                    STATUS_SUBOPTIMAL,
+                    STATUS_COMPOSED,
+                    STATUS_COMPOSED_SUBOPTIMAL,
+                    STATUS_INCONSISTENT,
+                    STATUS_FAILED,
+                    NOT_ATTEMPTED,
+                )
             ],
             loc="upper center",
             bbox_to_anchor=(0.5, -0.32),
@@ -451,6 +532,7 @@ class AlignmentPipeline:
         skip_rotation_estimation=False,
         scan_for_angles=False,
         initial_guess_sources=None,
+        fail_threshold=1.0,
         dither_mode="full",
         scale_ref=False,
         ref_filter=DEFAULT_REFERENCE_FILTER,
@@ -467,7 +549,12 @@ class AlignmentPipeline:
             aligment_method (callable): The alignment method to use.
             distance_threshold (float): The threshold (pixels) for the round-trip
                 distance between a forward and a reverse alignment to consider
-                them consistent. Default is 0.10.
+                them consistent (good). Default is 0.10.
+            fail_threshold (float): Round-trip distances between
+                `distance_threshold` and this (pixels) are sub-optimal: the
+                result is written with a warning (ALIGNMENT_QUALITY SUBOPTIMAL
+                in the output table, and on the QA plots); beyond this the
+                alignment is inconsistent and fails. Default is 1.0.
             write_inconsistent (bool): If a science alignment is still flagged
                 inconsistent (0.7) after recovery was attempted, write its direct
                 measurement to the output table (True) or write None values
@@ -512,6 +599,12 @@ class AlignmentPipeline:
                 f"dither_mode must be 'full' or 'targeted', got {dither_mode!r}"
             )
 
+        if not fail_threshold >= distance_threshold:
+            raise ValueError(
+                f"fail_threshold ({fail_threshold}) must be at least "
+                f"distance_threshold ({distance_threshold})."
+            )
+
         if scale_ref and ref_filter not in REFERENCE_FILTERS:
             raise ValueError(
                 f"Unknown reference filter {ref_filter!r}. Choose from "
@@ -540,6 +633,7 @@ class AlignmentPipeline:
 
         self.method = aligment_method
         self.distance_threshold = distance_threshold
+        self.fail_threshold = fail_threshold
         self.write_inconsistent = write_inconsistent
         self.skip_rotation_estimation = skip_rotation_estimation
         self.scan_for_angles = scan_for_angles
@@ -567,8 +661,19 @@ class AlignmentPipeline:
         self._guess_cache = {}
 
         # which direction of the science alignment the reported result comes
-        # from, per (pointing, dither): "forward", "reverse" or None (failed)
+        # from, per (pointing, dither): "both" (mean of forward and inverted
+        # reverse), "forward", "reverse" (only with write_inconsistent) or
+        # None (failed)
         self.science_directions = {}
+
+        # forward / reverse round-trip distance (pixels) of every science
+        # result, per (pointing, dither); for a composed result the largest
+        # round trip of the measurements it is built from
+        self.science_roundtrips = {}
+
+        # round-trip distance of every dither link, per pointing (n x n, NaN
+        # where not measured in both directions)
+        self.dither_roundtrips = {}
 
         # difference image that corresponds to every reported science result,
         # per (pointing, dither): path, or None if no result is reported
@@ -815,27 +920,107 @@ class AlignmentPipeline:
 
         return sucess_table, table
 
-    def _cross_ref_dither_table_displacement(
+    def _roundtrip_status(self, distance):
+        """
+        Status of an alignment measured in both directions, from its round-trip
+        distance: good (1) up to `distance_threshold`, sub-optimal (0.9) up to
+        `fail_threshold`, else inconsistent (0.7, also for a NaN distance).
+        """
+        if distance <= self.distance_threshold:
+            return STATUS_OK
+        if distance <= self.fail_threshold:
+            return STATUS_SUBOPTIMAL
+        return STATUS_INCONSISTENT
+
+    def _combine_dither_pair(self, a, b, tables, shape, roundtrips):
+        """
+        Check and combine the two measured directions of the dither pair
+        a <-> b (entries [a, b] and [b, a] of `tables`, as given by
+        `_empty_dither_tables`, both succeeded).
+
+        The round trip a -> b -> a decides the status of both entries
+        (`_roundtrip_status`). If the pair is usable (good or sub-optimal),
+        entry [a, b] becomes the mean of a -> b and the inverted b -> a, entry
+        [b, a] its exact inverse, and the errors of both are half the
+        difference of the two directions (`_mean_of_directions`). The distance
+        is stored in `roundtrips` (n x n).
+
+        Returns the status.
+        """
+        (
+            x_table,
+            x_error_table,
+            y_table,
+            y_error_table,
+            rotation_table,
+            rotation_error_table,
+            succes_table,
+        ) = tables
+
+        forward = (x_table[a, b], y_table[a, b], rotation_table[a, b])
+        reverse = (x_table[b, a], y_table[b, a], rotation_table[b, a])
+
+        distance = (
+            _roundtrip_distance(forward, reverse, _check_points(shape))
+            if np.all(np.isfinite(forward + reverse))
+            else np.nan
+        )
+        roundtrips[a, b] = roundtrips[b, a] = distance
+        status = self._roundtrip_status(distance)
+
+        if status == STATUS_INCONSISTENT:
+            self.logger.warning(
+                f"Alignment between dither {a+1} and dither {b+1} is inconsistent "
+                f"(round-trip displacement: {distance:.3f} px > "
+                f"{self.fail_threshold} px). Marking as inconsistent."
+            )
+            succes_table[a, b] = succes_table[b, a] = STATUS_INCONSISTENT
+            return status
+
+        if status == STATUS_SUBOPTIMAL:
+            self.logger.warning(
+                f"Alignment between dither {a+1} and dither {b+1} is sub-optimal "
+                f"(round-trip displacement: {distance:.3f} px, between "
+                f"{self.distance_threshold} and {self.fail_threshold} px)."
+            )
+
+        centre = _image_centre(shape)
+        (tx, ty, rot), errors = _mean_of_directions(forward, reverse, centre)
+
+        x_table[a, b], y_table[a, b], rotation_table[a, b] = tx, ty, rot
+        (
+            x_table[b, a],
+            y_table[b, a],
+            rotation_table[b, a],
+        ) = matrix_to_parameters(
+            inverse_transformation(transformation_matrix(tx, ty, rot, centre)),
+            centre,
+        )
+
+        for table, error in zip(
+            (x_error_table, y_error_table, rotation_error_table), errors
+        ):
+            table[a, b] = table[b, a] = error
+
+        succes_table[a, b] = succes_table[b, a] = status
+
+        return status
+
+    def _check_composed_dither_pairs(
         self,
         sucess_table,
         x_table,
         y_table,
         rotation_table,
         shape,
-        displacement_threshold=0.15,
     ):
         """
-        Consistency check between the two directions of every dither pair.
-
-        For a pair (a, b) the forward alignment a -> b is applied to the test
-        point(s) and then the reverse alignment b -> a; a consistent pair brings
-        the point(s) back to where they started (the round trip is the
-        identity).  This is correct for any rotation, unlike comparing against
-        the negated parameters.
-
-        Only pairs where BOTH directions are usable (status 1 or 0.5) and finite
-        are checked: a failed entry may hold finite junk and must not be allowed
-        to downgrade a good link to 0.7.
+        Round-trip check of the composed (and mirrored) dither entries: for a
+        pair (a, b) where at least one direction is composed, a -> b and b -> a
+        may come from different paths. Beyond `fail_threshold` both entries
+        become inconsistent (0.7); beyond `distance_threshold` a good composed
+        entry (0.5) becomes sub-optimal (0.4). Pairs measured in both
+        directions were already checked by `_combine_dither_pair`.
         """
 
         n = sucess_table.shape[0]
@@ -844,10 +1029,12 @@ class AlignmentPipeline:
         for a in range(n):
             for b in range(a + 1, n):
 
-                if not (
-                    _is_usable_alignment(sucess_table[a, b])
-                    and _is_usable_alignment(sucess_table[b, a])
-                ):
+                statuses = (sucess_table[a, b], sucess_table[b, a])
+
+                if not all(_is_usable_alignment(v) for v in statuses):
+                    continue
+
+                if all(v in DIRECT_STATUSES for v in statuses):
                     continue
 
                 fwd = (x_table[a, b], y_table[a, b], rotation_table[a, b])
@@ -858,13 +1045,19 @@ class AlignmentPipeline:
 
                 displacement = _roundtrip_distance(fwd, rev, points)
 
-                if displacement > displacement_threshold:
+                if not displacement <= self.fail_threshold:
                     self.logger.warning(
-                        f"Alignment between dither {a+1} and dither {b+1} is inconsistent "
-                        f"(round-trip displacement: {displacement:.3f}). Marking as inconsistent."
+                        f"Composed alignments between dither {a+1} and dither {b+1} "
+                        f"are inconsistent (round-trip displacement: "
+                        f"{displacement:.3f} px). Marking as inconsistent."
                     )
-                    sucess_table[a, b] = 0.7
-                    sucess_table[b, a] = 0.7
+                    sucess_table[a, b] = STATUS_INCONSISTENT
+                    sucess_table[b, a] = STATUS_INCONSISTENT
+
+                elif displacement > self.distance_threshold:
+                    for first, second in ((a, b), (b, a)):
+                        if sucess_table[first, second] == STATUS_COMPOSED:
+                            sucess_table[first, second] = STATUS_COMPOSED_SUBOPTIMAL
 
         return sucess_table
 
@@ -958,10 +1151,14 @@ class AlignmentPipeline:
                 return "NOT RUN" if long_labels else "-"
             if v == 0:
                 return "FAILED" if long_labels else "FAIL"
-            if v == 0.7:
+            if v == STATUS_INCONSISTENT:
                 return "INCONSISTENT" if long_labels else "INCON"
-            if v == 0.5:
+            if v == STATUS_COMPOSED:
                 return "COMPOSED" if long_labels else "COMP"
+            if v == STATUS_COMPOSED_SUBOPTIMAL:
+                return "COMP. SUB-OPT." if long_labels else "C-SUB"
+            if v == STATUS_SUBOPTIMAL:
+                return "SUB-OPTIMAL" if long_labels else "SUB"
             return "OK"
 
         def number(v):
@@ -1023,12 +1220,14 @@ class AlignmentPipeline:
         return fig, axes
 
     @staticmethod
-    def _is_direct_dither_link(success_table, a, b):
+    def _is_direct_dither_link(success_table, a, b, good_only=False):
         """
-        True if a -> b is a direct measurement (status 1), or the exact inverse
-        of one (b -> a has status 1, i.e. a mirrored alignment).
+        True if a -> b is a direct measurement checked in both directions
+        (status 1, or 0.9 sub-optimal unless `good_only`), or the exact inverse
+        of one (a mirrored alignment).
         """
-        return success_table[a, b] == 1 or success_table[b, a] == 1
+        statuses = (STATUS_OK,) if good_only else DIRECT_STATUSES
+        return success_table[a, b] in statuses or success_table[b, a] in statuses
 
     @staticmethod
     def _direct_dither_link(
@@ -1045,10 +1244,10 @@ class AlignmentPipeline:
     ):
         """
         Transformation matrix and variances (x, y, rotation) of the direct link
-        a -> b: the measurement itself if a -> b has status 1, otherwise the
-        inverse of b -> a (with the same errors).
+        a -> b: the measurement itself if a -> b is direct (status 1 or 0.9),
+        otherwise the inverse of b -> a (with the same errors).
         """
-        if success_table[a, b] == 1:
+        if success_table[a, b] in DIRECT_STATUSES:
             first, second = a, b
         else:
             first, second = b, a
@@ -1219,18 +1418,18 @@ class AlignmentPipeline:
     ):
         """
         Align the dither pair a <-> b in both directions (a -> b, then b -> a)
-        and check that the two are consistent, i.e. that the round trip
-        a -> b -> a brings the test points back to within `distance_threshold`
-        (the same check as `_cross_ref_dither_table_displacement` and the
-        science alignment).
+        and check the round trip a -> b -> a (`_combine_dither_pair`, the same
+        check as the full dither table and the science alignment).
 
-        The link is usable (True) only if both directions succeed AND they are
-        consistent; both entries then keep status 1. Otherwise:
+        The link is usable (True) if both directions succeed and the round
+        trip is within `fail_threshold`: both entries then hold the mean of the
+        two directions with status 1 (good) or 0.9 (sub-optimal). Otherwise:
         - a -> b fails: b -> a is not run (the link can never be verified),
         - only one direction succeeds: that entry is set to 0.7, since it
           cannot be verified (as for the science alignment),
-        - both succeed but disagree: both entries are set to 0.7.
-        So a status 1 entry in a targeted table is always a verified link, and
+        - both succeed but disagree by more than `fail_threshold`: both
+          entries are set to 0.7.
+        So a direct entry in a targeted table is always a verified link, and
         `_recover_science_alignments` only composes through verified links.
         """
         succes_table = tables[6]
@@ -1251,30 +1450,23 @@ class AlignmentPipeline:
                 f"Dither {b+1} -> dither {a+1} failed, dither {a+1} -> dither "
                 f"{b+1} cannot be verified. Marking as inconsistent."
             )
-            succes_table[a, b] = 0.7
+            succes_table[a, b] = STATUS_INCONSISTENT
             return False
 
-        x_table, _, y_table, _, rotation_table, _, _ = tables
-
-        distance = _roundtrip_distance(
-            (x_table[a, b], y_table[a, b], rotation_table[a, b]),
-            (x_table[b, a], y_table[b, a], rotation_table[b, a]),
-            _check_points(shape),
+        n_dithers = succes_table.shape[0]
+        roundtrips = self.dither_roundtrips.setdefault(
+            obs_name, np.full((n_dithers, n_dithers), np.nan)
         )
 
-        # (written so that a NaN distance also counts as inconsistent)
-        if not distance <= self.distance_threshold:
-            self.logger.warning(
-                f"Alignment between dither {a+1} and dither {b+1} is inconsistent "
-                f"(round-trip displacement: {distance:.3f}). Marking as inconsistent."
-            )
-            succes_table[a, b] = 0.7
-            succes_table[b, a] = 0.7
+        status = self._combine_dither_pair(a, b, tables, shape, roundtrips)
+
+        if status == STATUS_INCONSISTENT:
             return False
 
         self.logger.info(
-            f"Dither link {a+1} <-> {b+1} verified (round-trip displacement: "
-            f"{distance:.3f})."
+            f"Dither link {a+1} <-> {b+1} verified "
+            f"({'good' if status == STATUS_OK else 'sub-optimal'}, round-trip "
+            f"displacement: {roundtrips[a, b]:.3f} px)."
         )
 
         return True
@@ -1320,8 +1512,23 @@ class AlignmentPipeline:
         min_width = min([dither.shape[1] for dither in dither_set])
         shape = (min_height, min_width)
 
-        anchors = [k for k in range(n_dithers) if science_table[k][6] == 1]
-        pending = [k for k in range(n_dithers) if science_table[k][6] != 1]
+        self.dither_roundtrips[obs_name] = np.full((n_dithers, n_dithers), np.nan)
+
+        # good science alignments are the anchors; sub-optimal ones only if
+        # there is no good one. Sub-optimal ones are also pending: a good
+        # composition replaces them (see `_recover_science_alignments`)
+        anchors = [k for k in range(n_dithers) if science_table[k][6] == STATUS_OK]
+        if not anchors:
+            anchors = [
+                k
+                for k in range(n_dithers)
+                if science_table[k][6] == STATUS_SUBOPTIMAL
+            ]
+        pending = [
+            k
+            for k in range(n_dithers)
+            if science_table[k][6] != STATUS_OK and k not in anchors
+        ]
 
         if not pending:
             self.logger.info(
@@ -1432,7 +1639,7 @@ class AlignmentPipeline:
             self.logger.info(
                 f"Pointing {obs_name}: {int(np.sum(tables[6] != NOT_ATTEMPTED))} "
                 f"dither alignment(s) run ({len(links)} link(s) tested, "
-                f"{sum(links.values())} verified), instead of "
+                f"{sum(links.values())} usable), instead of "
                 f"{n_dithers * n_dithers} for the full table."
             )
 
@@ -1488,35 +1695,59 @@ class AlignmentPipeline:
                     i, j, dither_set, wcs_set, method, obs_name, tables
                 )
 
-        # check for consistency back and forth between all pairs of dithers,
-        # and flag any inconsistent pairs
+        # check the round trip of every pair measured in both directions: good,
+        # sub-optimal (both kept, as the mean of the two directions with
+        # round-trip errors) or inconsistent. A pair measured in one direction
+        # only cannot be checked and gets no error estimate: inconsistent.
 
         self.logger.info("Checking dither pairs for forward/reverse consistency ...")
 
-        succes_table = self._cross_ref_dither_table_displacement(
-            succes_table,
-            x_return_table,
-            y_return_table,
-            rotation_return_table,
-            shape,
-            displacement_threshold=self.distance_threshold,
-        )
+        roundtrips = np.full((n_dithers, n_dithers), np.nan)
+        np.fill_diagonal(roundtrips, 0.0)
+        self.dither_roundtrips[obs_name] = roundtrips
+
+        for a in range(n_dithers):
+            for b in range(a + 1, n_dithers):
+                measured = (succes_table[a, b] == 1, succes_table[b, a] == 1)
+
+                if all(measured):
+                    self._combine_dither_pair(a, b, tables, shape, roundtrips)
+
+                elif any(measured):
+                    first, second = (a, b) if measured[0] else (b, a)
+                    self.logger.warning(
+                        f"Dither {second+1} -> dither {first+1} failed, dither "
+                        f"{first+1} -> dither {second+1} cannot be verified. "
+                        f"Marking as inconsistent."
+                    )
+                    succes_table[first, second] = STATUS_INCONSISTENT
+
         self.logger.info("Consistency check complete.")
 
-        # Now we try to map out any missed paths: every pair that is not a clean
+        # Now we try to map out any missed paths: every pair that is not a
         # direct measurement is replaced by the shortest path through the direct
-        # measurements (a mirrored direct measurement is a path of length one)
+        # measurements, through good links if possible (status 0.5), else also
+        # through sub-optimal ones (status 0.4)
+
+        def is_good_link(a, b):
+            """True if dithers a and b are joined by a good direct measurement."""
+            return self._is_direct_dither_link(succes_table, a, b, good_only=True)
 
         def is_link(a, b):
-            """True if dithers a and b are joined by a direct, consistent measurement."""
+            """True if dithers a and b are joined by a good or sub-optimal direct measurement."""
             return self._is_direct_dither_link(succes_table, a, b)
 
         for i in range(n_dithers):
             for j in range(n_dithers):
-                if i == j or succes_table[i, j] == 1:
+                if i == j or succes_table[i, j] in DIRECT_STATUSES:
                     continue
 
-                path = _shortest_direct_path([i], j, n_dithers, is_link)
+                path = _shortest_direct_path([i], j, n_dithers, is_good_link)
+                composed_status = STATUS_COMPOSED
+
+                if path is None:
+                    path = _shortest_direct_path([i], j, n_dithers, is_link)
+                    composed_status = STATUS_COMPOSED_SUBOPTIMAL
 
                 if path is None:
                     self.logger.warning(
@@ -1556,7 +1787,10 @@ class AlignmentPipeline:
                     rotation_error_table[i, j],
                 ) = np.sqrt(var)
 
-                succes_table[i, j] = 0.5
+                succes_table[i, j] = composed_status
+                roundtrips[i, j] = max(
+                    roundtrips[a, b] for a, b in zip(path[:-1], path[1:])
+                )
 
                 intermediates = path[1:-1]
 
@@ -1600,13 +1834,12 @@ class AlignmentPipeline:
             "Checking for consistency after extrapolating missing paths ..."
         )
 
-        succes_table = self._cross_ref_dither_table_displacement(
+        succes_table = self._check_composed_dither_pairs(
             succes_table,
             x_return_table,
             y_return_table,
             rotation_return_table,
             shape,
-            displacement_threshold=self.distance_threshold,
         )
 
         self.logger.info("Consistency check complete.")
@@ -1736,6 +1969,7 @@ class AlignmentPipeline:
                 )
                 continue
 
+            roundtrip = self.science_roundtrips.get((pointing, i), np.nan)
             main_text = (
                 f"Dither {i + 1}\n"
                 f"tx = {tx:.3f} px\n"
@@ -1743,7 +1977,8 @@ class AlignmentPipeline:
                 f"rot = {rotation_angle:.3f} deg\n"
                 f"tx_err = {tx_error:.3f}\n"
                 f"ty_err = {ty_error:.3f}\n"
-                f"rot_err = {rotation_error:.3f}"
+                f"rot_err = {rotation_error:.3f}\n"
+                f"round trip = {roundtrip:.3f} px"
             )
             ax.text(
                 0.05,
@@ -1796,11 +2031,15 @@ class AlignmentPipeline:
 
         def _short_status(s):
             """Short label for a status code."""
-            if s == 1:
+            if s == STATUS_OK:
                 return "OK"
-            if s == 0.5:
+            if s == STATUS_SUBOPTIMAL:
+                return "SUB-OPTIMAL"
+            if s == STATUS_COMPOSED:
                 return "COMP"
-            if s == 0.7:
+            if s == STATUS_COMPOSED_SUBOPTIMAL:
+                return "COMP, SUB-OPTIMAL"
+            if s == STATUS_INCONSISTENT:
                 return "INCON"
             return "FAIL"
 
@@ -1875,7 +2114,21 @@ class AlignmentPipeline:
         fig, axes = plt.subplots(
             n_rows, n_cols, figsize=(4.4 * n_cols, 5.33 * n_rows), squeeze=False
         )
-        fig.suptitle(f"Pointing {pointing} alignment QA report", fontsize=16)
+        n_suboptimal = sum(
+            science_tables[pointing][i][6] in SUBOPTIMAL_STATUSES
+            for i in range(n_dithers)
+        )
+        fig.suptitle(
+            f"Pointing {pointing} alignment QA report"
+            + (
+                f" - WARNING: {n_suboptimal} SUB-OPTIMAL alignment(s) (round trip "
+                f"between {self.distance_threshold} and {self.fail_threshold} px)"
+                if n_suboptimal
+                else ""
+            ),
+            fontsize=16,
+            color="violet" if n_suboptimal else "white",
+        )
 
         self._plot_science_alignment(
             pointing,
@@ -1934,10 +2187,15 @@ class AlignmentPipeline:
         run(dither, reference) gives dither -> ref, so the second should be the
         inverse of the first.
 
+        If both directions succeed, the result is the mean of the forward and
+        the inverted reverse alignment, with errors of half their difference
+        (`_mean_of_directions`), and the round trip sets the status
+        (`_roundtrip_status`).
+
         Returns the science-table tuple
         (tx, ty, rot, tx_err, ty_err, rot_err, status, composed, composed_from)
-        with status 1 (consistent), 0.7 (cannot be verified / inconsistent) or
-        0 (both directions failed).
+        with status 1 (good), 0.9 (sub-optimal), 0.7 (cannot be verified, or
+        round trip beyond `fail_threshold`) or 0 (both directions failed).
         """
 
         # initial guesses from earlier runs (if any sources are given)
@@ -1989,22 +2247,38 @@ class AlignmentPipeline:
         shape = dither_frame.shape
         centre = _image_centre(shape)
 
+        distance = np.nan
+
         if fwd_ok and rev_ok:
-            distance = _roundtrip_distance(
-                (tx, ty, rotation_angle),
-                (tx_rev, ty_rev, rotation_angle_rev),
-                _check_points(shape),
+            forward = (tx, ty, rotation_angle)
+            reverse = (tx_rev, ty_rev, rotation_angle_rev)
+            distance = _roundtrip_distance(forward, reverse, _check_points(shape))
+            status = self._roundtrip_status(distance)
+            direction = "both"
+
+            # the mean of the two directions, errors from their difference
+            (tx, ty, rotation_angle), (tx_error, ty_error, rotation_error) = (
+                _mean_of_directions(forward, reverse, centre)
             )
-            direction = "forward"
-            if distance <= self.distance_threshold:
-                status = 1
-            else:
-                # (written so that a NaN distance also counts as inconsistent)
+
+            if status == STATUS_SUBOPTIMAL:
+                self.logger.warning(
+                    f"Alignment for pointing {pointing}, dither {i+1} is "
+                    f"sub-optimal. Round-trip distance: {distance:.3f} px (between "
+                    f"{self.distance_threshold} and {self.fail_threshold} px)."
+                )
+            elif status == STATUS_INCONSISTENT:
+                # (also for a NaN distance)
                 self.logger.warning(
                     f"Alignment for pointing {pointing}, dither {i+1} is inconsistent. "
-                    f"Round-trip distance: {distance:.3f}. Marking as inconsistent."
+                    f"Round-trip distance: {distance:.3f} px (> {self.fail_threshold} "
+                    f"px). Marking as inconsistent."
                 )
-                status = 0.7
+            else:
+                self.logger.info(
+                    f"Pointing {pointing}, dither {i+1}: forward and reverse "
+                    f"consistent (round-trip distance {distance:.3f} px)."
+                )
 
         elif fwd_ok:
             # forward worked, reverse did not: cannot verify
@@ -2013,7 +2287,7 @@ class AlignmentPipeline:
                 f"forward alignment cannot be verified. Marking as inconsistent."
             )
             direction = "forward"
-            status = 0.7
+            status = STATUS_INCONSISTENT
 
         elif rev_ok:
             # reverse worked, forward did not: use the true inverse of the reverse
@@ -2031,13 +2305,14 @@ class AlignmentPipeline:
                 rotation_error_rev,
             )
             direction = "reverse"
-            status = 0.7
+            status = STATUS_INCONSISTENT
 
         else:
             direction = None
-            status = 0.0
+            status = STATUS_FAILED
 
         self.science_directions[(pointing, i)] = direction
+        self.science_roundtrips[(pointing, i)] = distance
 
         # the last two entries book-keep whether this was a composed alignment
         # and what it was composed from
@@ -2069,17 +2344,29 @@ class AlignmentPipeline:
         rotation_error_table,
     ):
         """
-        Replace every science alignment that is not a clean direct measurement
-        (status 0 failed, 0.7 inconsistent) by the shortest composition
+        Replace science alignments that are not good direct measurements by the
+        shortest composition
 
-            ref -> k (direct science, status 1)  ->  ... ->  i (direct dither links)
+            ref -> k (direct science)  ->  ... ->  i (direct dither links)
 
         Path length is the number of direct measurements: the science link plus
         the dither links, where a dither link is a direct dither measurement
-        (status 1) or its exact inverse (mirrored). A path through a recovered or
-        composed entry is the same as the chain of direct links it was built
-        from, so only direct links are needed and there is no limit on the
-        number of intermediate dithers. Ties are broken by the lowest dither index.
+        checked in both directions (status 1 or 0.9) or its exact inverse. A
+        path through a recovered or composed entry is the same as the chain of
+        direct links it was built from, so only direct links are needed and
+        there is no limit on the number of intermediate dithers. Ties are
+        broken by the lowest dither index.
+
+        1. A path from a good science alignment (1) through good dither links
+           (1) gives a good composed result (0.5); it also replaces a
+           sub-optimal direct result (0.9).
+        2. Otherwise a failed or inconsistent entry (0, 0.7) is composed
+           through any usable anchor (1, 0.9) and links (1, 0.9): sub-optimal
+           (0.4). A sub-optimal direct result is kept.
+
+        The errors are propagated in quadrature from the round-trip errors of
+        the anchor and the links; the round trip of the composed result is
+        the largest of them (`science_roundtrips`).
 
         Direction convention:
             science_tables[pointing][i] : ref -> i
@@ -2087,7 +2374,8 @@ class AlignmentPipeline:
         compose_transformations(A, B) applies A first, then B.
         """
         st = science_tables[pointing]
-        pending = [i for i in range(n) if st[i][6] != 1]
+        pending = [i for i in range(n) if st[i][6] != STATUS_OK]
+        dither_roundtrips = self.dither_roundtrips.get(pointing)
 
         for i in pending:
             self.logger.warning(
@@ -2095,17 +2383,40 @@ class AlignmentPipeline:
                 f"(status {st[i][6]}). Attempting to recover..."
             )
 
-        # dithers with a direct (clean) science alignment are the starting points
-        anchors = [k for k in range(n) if st[k][6] == 1]
+        # direct science alignments are the starting points (before any entry
+        # is replaced)
+        good_anchors = [k for k in range(n) if st[k][6] == STATUS_OK]
+        anchors = [k for k in range(n) if st[k][6] in DIRECT_STATUSES]
+
+        def is_good_link(a, b):
+            """True if dithers a and b are joined by a good direct measurement."""
+            return self._is_direct_dither_link(success_table, a, b, good_only=True)
 
         def is_link(a, b):
-            """True if dithers a and b are joined by a direct, consistent measurement."""
+            """True if dithers a and b are joined by a good or sub-optimal direct measurement."""
             return self._is_direct_dither_link(success_table, a, b)
 
         for i in list(pending):
             centre = _image_centre(dither_frame_arrays[i].shape)
 
-            path = _shortest_direct_path(anchors, i, n, is_link)
+            path = _shortest_direct_path(
+                [k for k in good_anchors if k != i], i, n, is_good_link
+            )
+            status = STATUS_COMPOSED
+
+            if path is None and st[i][6] == STATUS_SUBOPTIMAL:
+                self.logger.info(
+                    f"Pointing {pointing}, dither {i+1}: no good composition, "
+                    f"keeping the sub-optimal direct alignment."
+                )
+                pending.remove(i)
+                continue
+
+            if path is None:
+                path = _shortest_direct_path(
+                    [k for k in anchors if k != i], i, n, is_link
+                )
+                status = STATUS_COMPOSED_SUBOPTIMAL
 
             if path is None:
                 continue
@@ -2116,6 +2427,7 @@ class AlignmentPipeline:
             T = transformation_matrix(tx_k, ty_k, rot_k, centre)
             # TODO: check if quadrature is the correct way to propagate errors for composed transformations
             var = np.array([xe_k, ye_k, re_k], dtype=float) ** 2
+            roundtrip = self.science_roundtrips.get((pointing, k), np.nan)
 
             for a, b in zip(path[:-1], path[1:]):
                 T_link, var_link = self._direct_dither_link(
@@ -2132,13 +2444,21 @@ class AlignmentPipeline:
                 )
                 T = compose_transformations(T, T_link)
                 var = var + var_link
+                if dither_roundtrips is not None:
+                    roundtrip = np.nanmax([roundtrip, dither_roundtrips[a, b]])
 
             tx_c, ty_c, rot_c = matrix_to_parameters(T, centre)
             via = f"dither {k + 1}" + "".join(
                 f" via dither {j + 1}" for j in path[1:-1]
             )
 
-            st[i] = (tx_c, ty_c, rot_c, *np.sqrt(var), 0.5, True, via)
+            replaced = st[i][6]
+            st[i] = (tx_c, ty_c, rot_c, *np.sqrt(var), status, True, via)
+            self.science_roundtrips[(pointing, i)] = roundtrip
+
+            title = f"Composed Alignment from Dither {i+1} to reference through {via}"
+            if status == STATUS_COMPOSED_SUBOPTIMAL:
+                title += self._suboptimal_note(roundtrip)
 
             self.aligner.plot_difference_image(
                 reprojected_reference_frames[pointing],
@@ -2148,13 +2468,22 @@ class AlignmentPipeline:
                 rot_c,
                 f"{pointing}_dither_{i+1}_to_reference_composed_via_{via.replace(' ', '_')}",
                 show=False,
-                custom_title=f"Composed Alignment from Dither {i+1} to reference through {via}",
+                custom_title=title,
             )
 
             self.logger.info(
                 f"Recovered alignment for pointing {pointing}, dither {i+1} using {via} "
-                f"({len(path)} direct measurements)."
+                f"({len(path)} direct measurements, "
+                f"{'good' if status == STATUS_COMPOSED else 'sub-optimal'}"
+                + (", replacing the sub-optimal direct alignment" if replaced == STATUS_SUBOPTIMAL else "")
+                + ")."
             )
+            if status == STATUS_COMPOSED_SUBOPTIMAL:
+                self.logger.warning(
+                    f"Pointing {pointing}, dither {i+1}: the composed alignment is "
+                    f"sub-optimal (built from a sub-optimal measurement, largest "
+                    f"round trip {roundtrip:.3f} px)."
+                )
             pending.remove(i)
 
         for i in pending:
@@ -2162,6 +2491,13 @@ class AlignmentPipeline:
                 f"After attempting recovery, the alignment for pointing {pointing}, "
                 f"dither {i+1} is still not clean (status {st[i][6]})."
             )
+
+    def _suboptimal_note(self, roundtrip):
+        """Warning appended to the titles of the QA plots of a sub-optimal result."""
+        return (
+            f"\nWARNING: SUB-OPTIMAL alignment (round trip {roundtrip:.3f} px, "
+            f"between {self.distance_threshold} and {self.fail_threshold} px)"
+        )
 
     # ------------------------------------------------------------------
     # Flux scaling of the reference (scale_ref)
@@ -2208,7 +2544,14 @@ class AlignmentPipeline:
             )
 
     def _plot_final_difference_image(
-        self, pointing, i, reference_frame, dither_frame, parameters, composed_from
+        self,
+        pointing,
+        i,
+        reference_frame,
+        dither_frame,
+        parameters,
+        composed_from,
+        warning="",
     ):
         """
         Difference image of the reported result of dither `i`, always in the
@@ -2217,6 +2560,8 @@ class AlignmentPipeline:
         or composed). With scale_ref and a usable flux normalisation, the
         reference is put on the flux scale of the dither and the difference is
         shown in MUSE units (see ``AligmentMethod.plot_difference_image``).
+
+        `warning` is appended to the title (the note of a sub-optimal result).
 
         Returns the path of the image, or None if it could not be made (the
         alignment result is not affected).
@@ -2231,6 +2576,7 @@ class AlignmentPipeline:
 
         source = {
             None: "measured",
+            "both": "mean of forward and inverted reverse",
             "forward": "measured",
             "reverse": "inverse of the reverse measurement",
         }.get(self.science_directions.get((pointing, i)), "measured")
@@ -2248,6 +2594,7 @@ class AlignmentPipeline:
                 show=False,
                 custom_title=(
                     f"Final alignment of pointing {pointing}, dither {i+1} ({source})"
+                    + warning
                 ),
                 flux_normalisation=flux,
             )
@@ -2291,6 +2638,27 @@ class AlignmentPipeline:
                 f"empty row."
             )
             return tuple([None] * (len(self.output_table_entries) + 6))
+
+    def _log_quality_summary(self, output_quality):
+        """Log how many written results are good and how many sub-optimal."""
+        qualities = [q for q, _ in output_quality]
+        n_suboptimal = qualities.count(QUALITY_SUBOPTIMAL)
+        self.logger.info(
+            f"Quality ({self.aligner.name}): {qualities.count(QUALITY_GOOD)} good, "
+            f"{n_suboptimal} sub-optimal (round trip between "
+            f"{self.distance_threshold} and {self.fail_threshold} px)"
+            + (
+                f", {qualities.count(QUALITY_INCONSISTENT)} inconsistent written"
+                if QUALITY_INCONSISTENT in qualities
+                else ""
+            )
+            + "."
+        )
+        if n_suboptimal:
+            self.logger.warning(
+                f"Quality ({self.aligner.name}): {n_suboptimal} result(s) are "
+                f"SUB-OPTIMAL, see ALIGNMENT_QUALITY in the output table."
+            )
 
     def _log_run_summary(self, output_table):
         """
@@ -2383,7 +2751,8 @@ class AlignmentPipeline:
         )
         self.logger.info(
             f"Pipeline settings: method {self.method.__name__}, distance_threshold "
-            f"{self.distance_threshold}, write_inconsistent {self.write_inconsistent}, "
+            f"{self.distance_threshold}, fail_threshold {self.fail_threshold}, "
+            f"write_inconsistent {self.write_inconsistent}, "
             f"skip_rotation_estimation {self.skip_rotation_estimation}, "
             f"scan_for_angles {self.scan_for_angles}, dither_mode {self.dither_mode}, "
             f"initial guesses from {self.initial_guess_sources or 'none'}, "
@@ -2403,6 +2772,8 @@ class AlignmentPipeline:
         output_table = []
         # (FLUX_SCALE, BACKGROUND) of every row of output_table (scale_ref only)
         output_flux = []
+        # (ALIGNMENT_QUALITY, ROUNDTRIP_DISTANCE) of every row of output_table
+        output_quality = []
         dither_tables = {}
         science_tables = {}
         reprojected_reference_frames = {}
@@ -2719,11 +3090,13 @@ class AlignmentPipeline:
                         composed_from,
                     ) = science_tables[pointing][i]
 
-                    # 1 and 0.5 are always written; a still-inconsistent (0.7) entry
-                    # is written only if write_inconsistent is set; 0 is never written
-                    writable = success in (1, 0.5) or (
-                        self.write_inconsistent and success == 0.7
+                    # good and sub-optimal results (1, 0.9, 0.5, 0.4) are written;
+                    # a still-inconsistent (0.7) entry only if write_inconsistent
+                    # is set; 0 is never written
+                    writable = _is_usable_alignment(success) or (
+                        self.write_inconsistent and success == STATUS_INCONSISTENT
                     )
+                    roundtrip = self.science_roundtrips.get((pointing, i), np.nan)
                     has_values = all(
                         v is not None and np.isfinite(v)
                         for v in (
@@ -2747,12 +3120,23 @@ class AlignmentPipeline:
                         ) = None
 
                         self.reported_science_images[(pointing, i)] = None
+                        quality = (QUALITY_NONE, np.nan)
 
                     else:
-                        if success == 0.7:
+                        quality = (_quality_of(success), roundtrip)
+
+                        if success == STATUS_INCONSISTENT:
                             self.logger.warning(
                                 f"Pointing {pointing}, dither {i+1}: writing an inconsistent "
                                 f"alignment (no recovery possible)."
+                            )
+                        elif success in SUBOPTIMAL_STATUSES:
+                            self.logger.warning(
+                                f"Pointing {pointing}, dither {i+1}: writing a "
+                                f"SUB-OPTIMAL alignment (round trip {roundtrip:.3f} px, "
+                                f"between {self.distance_threshold} and "
+                                f"{self.fail_threshold} px), marked as SUBOPTIMAL in "
+                                f"the output table."
                             )
 
                         # convert offsets and offset errors from detector pixels to sky coordinates (degrees)
@@ -2786,6 +3170,7 @@ class AlignmentPipeline:
                             )
                         elif self.science_directions.get((pointing, i)) == "reverse":
                             image_obs_name = f"{pointing}_reference_to_dither_{i+1}"
+                        # (for "both" the forward image stands for the result)
                         else:
                             image_obs_name = f"{pointing}_dither_{i+1}_to_reference"
 
@@ -2801,6 +3186,11 @@ class AlignmentPipeline:
                             dither_frame_arrays[i],
                             (tx, ty, rotation_angle),
                             composed_from if composed else None,
+                            warning=(
+                                self._suboptimal_note(roundtrip)
+                                if success in SUBOPTIMAL_STATUSES
+                                else ""
+                            ),
                         )
                         if final_image is not None:
                             self.reported_science_images[(pointing, i)] = final_image
@@ -2824,6 +3214,7 @@ class AlignmentPipeline:
                     output_flux.append(
                         self.flux_normalisation.get((pointing, i), (np.nan, np.nan))
                     )
+                    output_quality.append(quality)
 
             except FluxScaleError:
                 # not a problem of this pointing: the whole run is wrong
@@ -2839,6 +3230,7 @@ class AlignmentPipeline:
 
                 del output_table[n_rows_before:]
                 del output_flux[n_rows_before:]
+                del output_quality[n_rows_before:]
                 for i, exposure in enumerate(exposures):
                     self.reported_science_images[(pointing, i)] = None
                     output_table.append(
@@ -2847,6 +3239,7 @@ class AlignmentPipeline:
                         )
                     )
                     output_flux.append((np.nan, np.nan))
+                    output_quality.append((QUALITY_NONE, np.nan))
 
             self.logger.info(
                 f"Pointing {pointing} done in "
@@ -2875,6 +3268,9 @@ class AlignmentPipeline:
             self.output_dir,
             logger=self.logger,
             flux_columns=output_flux if self.scale_ref else None,
+            quality_columns=output_quality,
         )
+
+        self._log_quality_summary(output_quality)
 
         self._log_run_summary(output_table)

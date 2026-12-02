@@ -55,7 +55,17 @@ def main():
         "--distance_threshold",
         type=float,
         default=0.10,
-        help="The distance threshold for consistency checks. Default is 0.10.",
+        help="Round-trip distance (pixels) up to which a forward / reverse pair is "
+        "good. Default is 0.10.",
+    )
+
+    parser.add_argument(
+        "--fail_threshold",
+        type=float,
+        default=1.0,
+        help="Round-trip distance (pixels) above which an alignment fails. Between "
+        "--distance_threshold and this, the result is written but marked as "
+        "SUBOPTIMAL (output table, QA plots, log). Default is 1.0.",
     )
 
     parser.add_argument(
@@ -127,6 +137,9 @@ def main():
         parser.error("--n_cores must be at least 1")
     limit_cores(args.n_cores)
 
+    if args.fail_threshold < args.distance_threshold:
+        parser.error("--fail_threshold must be at least --distance_threshold")
+
     def _run_pipeline(pipeline):
         """Run `pipeline`; a wrong flux scale of the reference ends with its message."""
         from muse_astrometric_registration.flux import FluxScaleError
@@ -189,6 +202,7 @@ def main():
                 output_dir=args.output_dir,
                 aligment_method=method,
                 distance_threshold=args.distance_threshold,
+                fail_threshold=args.fail_threshold,
                 skip_rotation_estimation=args.skip_rotation_estimation,
                 scan_for_angles=args.scan_for_angles,
                 dither_mode=args.dither_mode,
@@ -210,6 +224,7 @@ def main():
             output_dir=args.output_dir,
             aligment_method=method,
             distance_threshold=args.distance_threshold,
+            fail_threshold=args.fail_threshold,
             skip_rotation_estimation=args.skip_rotation_estimation,
             scan_for_angles=args.scan_for_angles,
             dither_mode=args.dither_mode,

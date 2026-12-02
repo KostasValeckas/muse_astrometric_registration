@@ -29,11 +29,10 @@ matched pairs (least-squares errors). astroalign only returns the sources of its
 matched triangles (from at most its 50 brightest detections), so its transform is
 used to re-match all sources detected in both frames (3 sigma, min. area 5 px,
 unambiguous mutual nearest neighbours within 3 px); the astroalign matches are kept
-if that finds fewer. Before the matching, bright sources (e.g. saturated stars) are
-removed from both frames: pixels more than 50 robust standard deviations above the
-median of each frame, with a radius of 15 px (``bright_source_sigma``). The
-threshold is relative to each frame, so it does not depend on the unit of the
-reference.
+if that finds fewer. Before the matching, bright stars are smoothed down to the
+background in both frames (see :ref:`bright stars <bright_star_filter>`); the
+detection threshold is relative to each frame, so it does not depend on the unit of
+the reference.
 
 Every alignment gets a QA plot ``point_sources_*.png``: the numbered matched
 sources in both frames (accepted / rejected), the measured displacements, the fit
@@ -158,6 +157,81 @@ FFT makes three method-specific QA plots per alignment (and the
     varies between -0.30 and -0.47 degrees with sigma, which is why the direct
     rotation fits are not precise to sub-degree level, see :ref:`known limitations
     <known_limitations>`.
+
+.. _bright_star_filter:
+
+Bright stars
+------------
+
+Bright foreground stars can dominate the alignment: ``FFT`` correlates the pixel
+values directly, and a saturated star in the reference has a flat top and a halo
+of a different size than the same star in a MUSE frame. ``OpticalFlow`` equalises
+the histogram of both frames, so the brightness of a star does not dominate, but
+the different shapes still give wrong flow vectors around it. Bright stars are
+therefore always handled (there is no option to turn this off):
+
+* ``FFT`` and ``OpticalFlow``, all alignments (exposure vs reference and dither vs
+  dither): only the **largest star-free rectangle** of the frames is aligned, and the result is
+  converted back to the whole frame, so the rotation is, as always, about the centre
+  of the frame (the translation changes by (I - R)(c_crop - c_frame) when the
+  rotation centre moves; the rotation error is added to the translation errors over
+  the offset of the crop centre). The initial guesses are converted to the crop the
+  same way. If the rectangle covers less than 40 % of the valid area of the frames,
+  or is less than 100 px on a side, the stars are smoothed away on the whole frame
+  instead (see below). This includes the dither alignments: even a star that looks
+  the same in both frames can dominate them (on a synthetic dither pair, one bright
+  star made ``OpticalFlow`` miss a 0.4 degree rotation completely).
+* ``PointSources``, all alignments: the stars are **smoothed down to the
+  background** (this replaces the earlier 15 px block mask).
+* Frames without bright stars are not changed at all.
+
+The stars are found the same way for all methods:
+
+#. **Candidates:** connected regions above 50 robust standard deviations above the
+   median of the frame, one per region at its brightest pixel.
+#. **Fit:** an elliptical Moffat profile on a tilted plane, out to where a first
+   guess of the profile falls to 5 noise sigmas (so the galaxy light around a
+   compact star does not pull the fit). A saturated source (a flat top) is fitted
+   without the flat top, and its amplitude is at least the height of the flat top,
+   so the profile comes from the shoulders and the wings.
+#. **Star-like or not:** only sources with a fitted FWHM of at most 10 px (2
+   arcsec), an axis ratio of at least 0.6, a fit residual of at most 0.5 and a
+   Moffat power above 1.6 count as stars. Galaxy nuclei and bright HII regions are
+   kept: fitted out to where they dominate, a nucleus looks like a core with very
+   heavy wings (its bulge), at the lower bound of the Moffat power (1.5), while the
+   stars of the tested frames had 1.7 - 3.4. The FWHM of a saturated source is not
+   constrained by the fit, so for those the decision rests on the other criteria.
+#. **Both frames:** a source that is star-like in either frame is handled in both
+   (its counterpart within 15 px, or a fit at the same position if it is below the
+   threshold there), over the same area, so the frames keep the same structure.
+#. **Radius:** where the fitted profile falls to 1 noise sigma of the frame (the
+   small-scale noise: the frame minus its smoothed copy), at most 60 px; for a star
+   in both frames the larger of the two.
+#. **Smoothing (PointSources, and the fallback):** inside the radius, a smooth
+   estimate of the surroundings (a normalised gaussian convolution of the frame
+   without the stars, sigma = half the radius), blended in with a cosine taper, so
+   the galaxy light continues smoothly through the star and no edge is left for the
+   band-pass filters. Structure under the star is lost.
+
+Only the frames the methods align are changed: the flux normalisation and the final
+difference images use the original frames (the difference images that the methods
+save during an alignment show the cropped or smoothed frames). Every alignment with
+a star gets a QA plot ``bright_stars_*.png`` (also when the alignment fails): for
+both frames the frame with the stars (circles: radius), the kept candidates
+(crosses) and the star-free rectangle (green; dashed if it was too small), the
+aligned area (crop) or the smoothed frame and the removed light, and the radial
+profiles of the stars with their fitted profiles. The log has one line per candidate
+("Bright star filter (...): source at ...") and the rectangle that was used
+("Bright stars in ...: aligning the largest star-free rectangle ...").
+
+So far this was tested on NGC4535 pointing 3 (two bright foreground stars, one
+saturated in the reference; the star-free rectangle is the lower half of the frame)
+and on synthetic frames with a known transform (recovered within 0.01 px and 0.006
+degrees). On NGC4535 pointing 3 the direct ``FFT`` fit on the rectangle has forward /
+reverse round trips of 0.12 - 0.20 px (0.19 - 0.25 px on the whole frame, with a
+rotation ~1 degree off without any star handling), and ``OpticalFlow`` succeeds in
+at least one direction. A smaller area also means fewer features: in sparse fields
+the bright stars can be most of what the frames share.
 
 .. _outliers:
 

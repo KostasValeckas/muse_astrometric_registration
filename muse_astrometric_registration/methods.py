@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 import os
 import io
 import functools
+import inspect
 import astroalign as aa
 import sep
 from scipy.spatial import cKDTree
@@ -25,14 +26,18 @@ from muse_astrometric_registration.geometry import (
     make_window_wcs,
     matrix_to_parameters,
     transformation_matrix,
+    crop_parameters,
+    crop_translation_errors,
 )
 from skimage.transform import warp_polar, EuclideanTransform
 from skimage.measure import ransac
 from skimage.registration import phase_cross_correlation
 from muse_astrometric_registration.filters import (
     remove_nans,
-    remove_bright_sources_simple,
-    BRIGHT_SOURCE_SIGMA,
+    remove_bright_stars_pair,
+    star_free_rectangle,
+    moffat_2d,
+    BRIGHT_STAR_LEVEL,
     estimate_nan_window,
     dog_passband,
     dog,
@@ -433,7 +438,17 @@ class AligmentMethod(ABC):
             obs_name = kwargs.get("obs_name", args[2] if len(args) > 2 else "?")
 
             try:
+                # bright stars, once per alignment (see `_handle_bright_stars`)
+                crop = None
+                if outermost and self.bright_star_handling is not None:
+                    args, kwargs, crop = self._handle_bright_stars(
+                        run, args, kwargs, obs_name
+                    )
+
                 result = run(self, *args, **kwargs)
+
+                if crop is not None:
+                    result = self._crop_result_to_full(result, crop)
             except Exception:
                 self._QA_depth -= 1
                 if not outermost:
@@ -818,6 +833,351 @@ class AligmentMethod(ABC):
             plt.show()
         else:
             plt.close()
+
+    # ------------------------------------------------------------------
+    # Bright stars
+    #
+    # Bright foreground stars dominate FFT and OpticalFlow and differ between
+    # MUSE and the reference (saturation, seeing). Every method declares what
+    # it does about them (`bright_star_handling`), done by the run() wrapper
+    # before the outermost run (`_handle_bright_stars`):
+    #   "crop"   (FFT, OpticalFlow): every alignment (science and dither) uses
+    #            only the largest star-free rectangle of the frames, and the
+    #            result is converted back to the whole frame (rotation about
+    #            the frame centre). If that rectangle is too small, the stars
+    #            are smoothed away on the whole frame instead.
+    #   "smooth" (PointSources): the stars are smoothed down to the background
+    #            in every alignment (instead of the old 15 px block mask).
+    #   None     (NoAlignment): nothing.
+    # ------------------------------------------------------------------
+
+    bright_star_handling = None
+
+    def _handle_bright_stars(self, run, args, kwargs, obs_name):
+        """
+        Apply `bright_star_handling` to the arguments of `run` (see above).
+
+        Stars are found and fitted in both frames with
+        `filters.remove_bright_stars_pair`. If none is removed, nothing
+        changes. Otherwise the QA plot `plot_bright_stars` is saved, and:
+
+        - crop: the frames (and WCS) are cut to `filters.star_free_rectangle`,
+          and the initial guesses converted to the convention of the crop
+          (`geometry.crop_parameters`); the run() wrapper converts the result
+          back (`_crop_result_to_full`).
+        - smooth (or a crop that is too small): the frames are replaced by
+          the smoothed frames.
+
+        Returns
+        -------
+        args, kwargs :
+            The (possibly changed) arguments of run().
+        crop : tuple or None
+            (y0, y1, x0, x1) if the frames were cropped.
+        """
+        bound = inspect.signature(run).bind(self, *args, **kwargs)
+        arguments = bound.arguments
+
+        reference_frame = np.ma.filled(
+            np.asanyarray(arguments["reference_frame"], dtype=float), np.nan
+        )
+        input_frame = np.ma.filled(
+            np.asanyarray(arguments["input_frame"], dtype=float), np.nan
+        )
+
+        filtered_reference, filtered_input, infos = remove_bright_stars_pair(
+            reference_frame,
+            input_frame,
+            logger=self.logger,
+            labels=(f"{obs_name} reference", f"{obs_name} input"),
+        )
+
+        if not any(s["removed"] for info in infos for s in info["sources"]):
+            return args, kwargs, None
+
+        crop = None
+        rectangle = None
+        if self.bright_star_handling == "crop":
+            crop, rectangle, fraction = star_free_rectangle(
+                reference_frame, input_frame, infos
+            )
+            y0, y1, x0, x1 = rectangle
+            if self.logger:
+                if crop is not None:
+                    self.logger.info(
+                        f"Bright stars in {obs_name}: aligning the largest "
+                        f"star-free rectangle x {x0}-{x1}, y {y0}-{y1} "
+                        f"({x1 - x0} x {y1 - y0} px, {100 * fraction:.0f} % of "
+                        f"the valid area); the result is converted to the "
+                        f"whole frame."
+                    )
+                else:
+                    self.logger.info(
+                        f"Bright stars in {obs_name}: the largest star-free "
+                        f"rectangle ({x1 - x0} x {y1 - y0} px, "
+                        f"{100 * fraction:.0f} % of the valid area) is too "
+                        f"small, smoothing the stars away on the whole frame "
+                        f"instead."
+                    )
+
+        self.plot_bright_stars(
+            (reference_frame, input_frame),
+            (filtered_reference, filtered_input),
+            infos,
+            obs_name,
+            crop=crop,
+            rectangle=rectangle,
+        )
+
+        if crop is None:
+            arguments["reference_frame"] = filtered_reference
+            arguments["input_frame"] = filtered_input
+            return bound.args[1:], bound.kwargs, None
+
+        y0, y1, x0, x1 = crop
+        full_shape = reference_frame.shape
+        arguments["reference_frame"] = reference_frame[y0:y1, x0:x1]
+        arguments["input_frame"] = input_frame[y0:y1, x0:x1]
+
+        for name in ("reference_wcs", "input_wcs"):
+            if arguments.get(name) is not None:
+                arguments[name] = arguments[name][y0:y1, x0:x1]
+
+        # initial guesses are in the convention of the whole frame
+        guess_translation = arguments.get("initial_guess_translation")
+        guess_rotation = arguments.get("initial_guess_rotation")
+        if guess_translation is not None and None not in tuple(guess_translation):
+            tx, ty, _ = crop_parameters(
+                guess_translation[0],
+                guess_translation[1],
+                guess_rotation if guess_rotation is not None else 0.0,
+                crop,
+                full_shape,
+                to_full=False,
+            )
+            arguments["initial_guess_translation"] = (float(tx), float(ty))
+
+        self._crop_full_shape = full_shape
+        return bound.args[1:], bound.kwargs, crop
+
+    def _crop_result_to_full(self, result, crop):
+        """
+        The run() result measured on `crop` in the convention of the whole
+        frame: same rotation, translation from `geometry.crop_parameters`,
+        translation errors with the rotation error over the offset of the
+        crop centre added (`geometry.crop_translation_errors`).
+        """
+        (tx, ty), rotation, (tx_err, ty_err), rotation_err, success = result
+
+        if not success or tx is None or ty is None:
+            return result
+
+        full_shape = self._crop_full_shape
+        tx_full, ty_full, _ = crop_parameters(
+            tx, ty, rotation if rotation is not None else 0.0, crop, full_shape
+        )
+
+        if tx_err is not None and ty_err is not None:
+            tx_err, ty_err = crop_translation_errors(
+                tx_err,
+                ty_err,
+                rotation_err if rotation_err is not None else 0.0,
+                crop,
+                full_shape,
+            )
+
+        if self.logger:
+            self.logger.info(
+                f"Result on the star-free rectangle: tx = {tx:.4f}, ty = {ty:.4f}, "
+                f"rotation = {rotation} degrees; for the whole frame (rotation "
+                f"about its centre): tx = {tx_full:.4f}, ty = {ty_full:.4f}."
+            )
+
+        return (
+            (float(tx_full), float(ty_full)),
+            rotation,
+            (tx_err, ty_err),
+            rotation_err,
+            success,
+        )
+
+    def plot_bright_stars(
+        self,
+        frames,
+        filtered_frames,
+        infos,
+        obs_name,
+        crop=None,
+        rectangle=None,
+        show=False,
+    ):
+        """
+        QA plot of the bright star handling of one alignment, saved as
+        bright_stars_{obs_name}_{name}.png in `QA_path` (directly, not
+        buffered, so it is also there when the alignment fails).
+
+        One row per frame (reference, input):
+
+        - the frame with the removed stars (circles: removal radius, see
+          `filters.remove_bright_stars_pair`), the kept candidates (yellow
+          crosses: not star-like) and the largest star-free rectangle (green;
+          dashed if it was too small to be used);
+        - if the frames were cropped (`crop`): the aligned area;
+          otherwise the smoothed frame and the removed light (frame -
+          smoothed, same stretch);
+        - the radial profiles of the removed stars (pixels minus the fitted
+          plane, saturated core in grey) with their fitted Moffat profiles,
+          the removal radius and the level it is set from
+          (`filters.BRIGHT_STAR_LEVEL` x noise).
+
+        Parameters
+        ----------
+        frames, filtered_frames : tuple of np.ndarray
+            (reference, input) before and after smoothing the stars.
+        infos : tuple of dict
+            The source lists of `filters.remove_bright_stars_pair`.
+        obs_name : str
+            Name of the alignment, for the title and the file name.
+        crop : tuple or None
+            (y0, y1, x0, x1) of the aligned rectangle, None if the frames were
+            not cropped.
+        rectangle : tuple or None
+            The largest star-free rectangle (drawn also when it was too small).
+        show : bool, optional
+            If True, display the plot interactively. Default is False.
+        """
+        colors = ["tab:red", "tab:orange", "tab:green", "tab:cyan", "tab:pink",
+                  "tab:olive", "tab:purple", "tab:brown"]
+
+        n_cols = 3 if crop is not None else 4
+        fig, axes = plt.subplots(2, n_cols, figsize=(6 * n_cols, 12))
+
+        for row, (label, frame, filtered, info) in enumerate(
+            zip(("Reference", "Input"), frames, filtered_frames, infos)
+        ):
+            noise = info["noise"]
+            median = np.nanmedian(frame)
+            scale = 3.0 * noise if np.isfinite(noise) and noise > 0 else 1.0
+
+            def stretch(image):
+                """asinh stretch around the median of the frame, in noise units."""
+                return np.arcsinh((image - median) / scale)
+
+            finite = np.isfinite(frame)
+            vmin, vmax = (
+                np.percentile(stretch(frame[finite]), [1, 99.8])
+                if np.any(finite)
+                else (0.0, 1.0)
+            )
+
+            removed = [s for s in info["sources"] if s["removed"]]
+            kept = [s for s in info["sources"] if not s["removed"]]
+
+            if crop is not None:
+                y0, y1, x0, x1 = crop
+                aligned = np.full(frame.shape, np.nan)
+                aligned[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
+                panels = (
+                    (frame, f"{label}: frame"),
+                    (aligned, f"{label}: aligned area (star-free rectangle)"),
+                )
+            else:
+                panels = (
+                    (frame, f"{label}: frame"),
+                    (filtered, f"{label}: bright stars smoothed away"),
+                    (frame - filtered + median, f"{label}: removed light (frame - smoothed)"),
+                )
+
+            for col, (image, title) in enumerate(panels):
+                ax = axes[row, col]
+                ax.imshow(stretch(image), origin="lower", cmap="gray", vmin=vmin, vmax=vmax)
+                ax.set_title(title)
+                ax.set_xlabel("X Pixel")
+                ax.set_ylabel("Y Pixel")
+
+                for k, source in enumerate(removed):
+                    ax.add_patch(
+                        plt.Circle((source["x"], source["y"]), source["radius"],
+                                   fill=False, color=colors[k % len(colors)], lw=1.2)
+                    )
+
+                if rectangle is not None and rectangle[1] > rectangle[0]:
+                    ry0, ry1, rx0, rx1 = rectangle
+                    ax.add_patch(
+                        plt.Rectangle((rx0 - 0.5, ry0 - 0.5), rx1 - rx0, ry1 - ry0,
+                                      fill=False, color="lime", lw=1.5,
+                                      ls="-" if crop is not None else "--")
+                    )
+
+            for k, source in enumerate(removed):
+                axes[row, 0].annotate(
+                    str(k + 1), (source["x"] + source["radius"], source["y"]),
+                    color=colors[k % len(colors)], fontsize=11,
+                )
+            for source in kept:
+                axes[row, 0].plot(source["x"], source["y"], "x", color="yellow", ms=10, mew=2)
+
+            # radial profiles of the removed stars
+            ax = axes[row, n_cols - 1]
+            yy, xx = np.indices(frame.shape)
+            floor = 0.1 * scale / 3.0
+            for k, source in enumerate(removed):
+                color = colors[k % len(colors)]
+                params = source["params"]
+                if params is None:
+                    ax.axvline(source["radius"], color=color, ls=":",
+                               label=f"{k + 1}: no fit, radius {source['radius']:.1f} px")
+                    continue
+                r = np.hypot(xx - source["x"], yy - source["y"])
+                near = finite & (r <= 1.5 * source["radius"] + 5)
+                plane = params[0] + params[1] * (xx - params[4]) + params[2] * (yy - params[5])
+                values = (frame - plane)[near]
+                model = (moffat_2d(params, xx, yy) - plane)[near]
+                core = source["core"][near]
+                ax.plot(r[near][~core], np.clip(values[~core], floor, None), ".",
+                        color=color, ms=2, alpha=0.4)
+                if np.any(core):
+                    ax.plot(r[near][core], np.clip(values[core], floor, None), ".",
+                            color="grey", ms=2, alpha=0.6)
+                order = np.argsort(r[near])
+                ax.plot(r[near][order], np.clip(model[order], floor, None), "-", color=color, lw=1.5,
+                        label=(f"{k + 1}: FWHM {source['fwhm']:.1f} px, beta {source['beta']:.2f}"
+                               f"{', saturated' if source['saturated'] else ''}, "
+                               f"radius {source['radius']:.1f} px"
+                               + (f" ({source['note']})" if source["note"] else "")))
+                ax.axvline(source["radius"], color=color, ls="--", lw=1)
+            if np.isfinite(noise):
+                ax.axhline(BRIGHT_STAR_LEVEL * noise, color="white", ls=":", lw=1,
+                           label=f"{BRIGHT_STAR_LEVEL:g} x noise ({noise:.3g})")
+            ax.set_yscale("log")
+            ax.set_xlabel("Distance from the star (px)")
+            ax.set_ylabel("Pixel value - fitted background")
+            ax.set_title(f"{label}: radial profiles (grey: saturated core, not fitted)")
+            ax.legend(fontsize=8, loc="upper right")
+
+        if crop is not None:
+            mode = "aligned on the largest star-free rectangle (green)"
+        elif rectangle is not None:
+            mode = ("star-free rectangle too small (green, dashed): "
+                    "stars smoothed away on the whole frame")
+        else:
+            mode = "stars smoothed away"
+        plt.suptitle(
+            f"\n Bright stars in {obs_name}, method: {self.name}: {mode}. "
+            f"Circles: stars (removal radius), yellow crosses: kept (not star-like)"
+        )
+        plt.tight_layout()
+
+        filename = f"{self.QA_path}/bright_stars_{obs_name}_{self.name}.png"
+        fig.savefig(filename)
+
+        if self.logger:
+            self.logger.info(f"Saved bright star QA plot to {filename}")
+
+        if show:
+            plt.show()
+        else:
+            plt.close(fig)
 
     def plot_failed_aligment(
         self,
@@ -2689,6 +3049,9 @@ class PointSources(AligmentMethod):
     least `min_sources` accepted sources.
     """
 
+    # bright stars are smoothed away in every alignment, see `AligmentMethod._handle_bright_stars`
+    bright_star_handling = "smooth"
+
     def __init__(
         self,
         logger=None,
@@ -2707,7 +3070,6 @@ class PointSources(AligmentMethod):
         robust_f_scale=0.5,
         min_sources=5,
         max_iterations=5,
-        bright_source_sigma=BRIGHT_SOURCE_SIGMA,
         QA_path=None,
     ):
         """
@@ -2768,12 +3130,6 @@ class PointSources(AligmentMethod):
             number of astroalign matches before the looser matching settings
             are tried.
 
-        bright_source_sigma : float
-            Bright sources are removed from both frames before the matching,
-            above this many robust standard deviations above the median of
-            each frame (default ``filters.BRIGHT_SOURCE_SIGMA`` = 50), see
-            ``filters.remove_bright_sources_simple``. Relative to each frame,
-            so it does not depend on the unit of the reference.
 
         Why these values
         ----------------
@@ -2804,7 +3160,6 @@ class PointSources(AligmentMethod):
         if self.min_sources < 3:
             raise ValueError("min_sources must be >= 3 (3 parameters are fitted)")
         self.max_iterations = max_iterations
-        self.bright_source_sigma = bright_source_sigma
 
         super().__init__("PointSources", "0.0.0", logger=logger, QA_path=QA_path)
 
@@ -3865,19 +4220,8 @@ class PointSources(AligmentMethod):
 
         good_data = self.check_input(reference_frame, input_frame)
 
-        # remove bright sources from both:
-
-        reference_frame, _ = remove_bright_sources_simple(
-            reference_frame,
-            logger=self.logger,
-            threshold_sigma=self.bright_source_sigma,
-        )
-
-        input_frame, _ = remove_bright_sources_simple(
-            input_frame,
-            logger=self.logger,
-            threshold_sigma=self.bright_source_sigma,
-        )
+        # bright stars were already smoothed away before the run
+        # (`bright_star_handling`)
 
         # now, find all zero's in both frames and build a mask
 
@@ -4402,6 +4746,9 @@ class FFT(AligmentMethod):
     The rotation comes from the direct estimator (`estimate_rotation_fixed_scale`)
     or from the angle scan.
     """
+
+    # alignments on the largest star-free rectangle, see `AligmentMethod._handle_bright_stars`
+    bright_star_handling = "crop"
 
     def __init__(
         self,
@@ -6545,6 +6892,9 @@ class OpticalFlow(AligmentMethod):
     with a control-shift test (`_control_shift_check`): if it fails, the
     alignment is set as failed.
     """
+
+    # alignments on the largest star-free rectangle, see `AligmentMethod._handle_bright_stars`
+    bright_star_handling = "crop"
 
     def __init__(
         self,

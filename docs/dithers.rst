@@ -4,17 +4,17 @@ Dither alignment and status codes
 =================================
 
 Every dither in the :ref:`configuration file <conf>` is aligned to the reference in both directions (reference -> dither and
-dither -> reference), and the two results are checked for consistency (round trip
-within ``--distance_threshold`` parameter value). Dithers are also aligned to each other, which is
-used to recover the science alignments that failed:
+dither -> reference), and the two results are checked for consistency (the round
+trip, see :ref:`consistency check <consistency_check>`). Dithers are also aligned to
+each other, which is used to recover the science alignments that failed:
 
 * ``--dither_mode full`` aligns all dither pairs before the science alignment (a
   dither aligned to itself is the identity and is not run).
 * ``--dither_mode targeted`` aligns the science frames first, and then only the
   dither pairs needed to recover the ones that failed. Every link is aligned in both
   directions and checked for consistency, like the science alignment; a link is only
-  used if both directions work and agree (a one-sided or disagreeing link is marked
-  inconsistent). The candidate paths are tried one at a time, shortest first: e.g.
+  used if both directions work and agree within ``--fail_threshold`` (a one-sided
+  link, or one with a larger round trip, is marked inconsistent). The candidate paths are tried one at a time, shortest first: e.g.
   to recover dither 3 from clean dither 1 it tries 3 - 1, then 3 - 2 - 1, then
   3 - 4 - 1, and so on, skipping every path through a link that already failed.
   Paths that reuse already verified links and links the guess methods measured go
@@ -31,14 +31,51 @@ used to recover the science alignments that failed:
     dither :math:`i` to and from the reference, :math:`T_{i \to j}` the dither -
     dither alignments.
 
+.. _consistency_check:
+
+Consistency check and errors
+----------------------------
+
+Every alignment (science and dither - dither) is measured in both directions. The
+forward alignment is applied to a test point and then the reverse one; the distance
+of the point from where it started is the **round trip** (0 for a perfectly
+consistent pair). It decides the quality:
+
+* up to ``--distance_threshold`` (default 0.1 px): **good**;
+* between ``--distance_threshold`` and ``--fail_threshold`` (default 1 px):
+  **sub-optimal**. The result is still used and written, but marked: a warning in
+  the log, ``SUBOPTIMAL`` in the ``ALIGNMENT_QUALITY`` column of the
+  :ref:`output table <output>`, and a warning on the QA plots (the combined report
+  and the final difference image);
+* beyond ``--fail_threshold``: **inconsistent**, the alignment fails.
+
+An alignment that worked in only one direction cannot be checked and is
+inconsistent as well (also for dither - dither pairs: they are not used for
+recovery).
+
+The reported result of a pair is the **mean** of the forward alignment and the
+inverted reverse alignment, and the **error** of every parameter (x, y, rotation)
+is half the difference between the two, the standard error of the mean of two
+estimates (see :ref:`known limitations <known_limitations_errors>`). The error
+estimates of the methods themselves are not used.
+
 Recovering failed alignments
 ----------------------------
 
-A failed science alignment is replaced by the shortest composition through direct
-measurements (reference -> clean dither -> ... -> failed dither). The path length is
-the number of direct measurements; a mirrored measurement (the inverse of the
-opposite direction) counts as direct, and there is no limit on the length. Errors of
-the links are added in quadrature.
+A science alignment that is not good is replaced by the shortest composition
+through direct measurements (reference -> dither k -> ... -> dither i). The path
+length is the number of direct measurements; a mirrored measurement (the inverse of
+the opposite direction) counts as direct, and there is no limit on the length.
+
+#. A path from a good science alignment through good dither links gives a good
+   composed result; it also replaces a sub-optimal direct result.
+#. Otherwise a failed alignment is composed through any usable science alignment
+   and dither links (also sub-optimal ones): the result is sub-optimal. A
+   sub-optimal direct result is kept.
+
+The errors (from the round trips) of the science alignment and the links are added
+in quadrature; the round trip reported for a composed result is the largest round
+trip of the measurements it is built from.
 
 For example, if the alignment of dither 3 to the reference fails, but dither 3 is
 aligned to dither 4, dither 4 to dither 1, and dither 1 to the reference, then
@@ -150,11 +187,17 @@ The status codes in the tables and QA plots are:
     * - Code
       - Meaning
     * - 1
-      - direct measurement, consistent
+      - direct measurement, good (round trip up to ``--distance_threshold``)
+    * - 0.9
+      - direct measurement, sub-optimal (round trip up to ``--fail_threshold``),
+        written with a warning
     * - 0.5
-      - composed (or mirrored)
+      - composed (or mirrored) from good measurements
+    * - 0.4
+      - composed through a sub-optimal measurement, written with a warning
     * - 0.7
-      - inconsistent - never written to the output table (null values)
+      - inconsistent (round trip beyond ``--fail_threshold``, or only one direction
+        worked) - never written to the output table (null values)
     * - 0
       - failed
     * - -1

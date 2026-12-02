@@ -33,9 +33,11 @@ How the methods are combined
    results on disk: from the secondary method if it has a result, else from the
    tertiary, else without a guess. The :ref:`angle scan <angle_scan>` is on by
    default for the primary.
-#. The final table takes, for every exposure, the primary result if there is one,
-   else the secondary, else the tertiary, else null, and adds a column
-   ``ALIGNMENT_METHOD`` with the method that was used.
+#. The final table takes, for every exposure, the first good result in the order
+   primary, secondary, tertiary; if no method has a good result, the first
+   sub-optimal one (see :ref:`consistency check <consistency_check>`); else null.
+   It adds a column ``ALIGNMENT_METHOD`` with the method that was used (the
+   ``ALIGNMENT_QUALITY`` and ``ROUNDTRIP_DISTANCE`` come from the same method).
 #. The :ref:`final difference images <final_difference_images>` of exactly the
    results in the final table are copied to ``final_difference_images/``.
 
@@ -54,8 +56,12 @@ Flags
                             OpticalFlow.)
       --plot_headless       Generate plots without a GUI.
       --distance_threshold DISTANCE_THRESHOLD
-                            Round-trip distance (pixels) for the consistency checks.
-                            Default is 0.10.
+                            Round-trip distance (pixels) up to which a forward /
+                            reverse pair is good. Default is 0.10.
+      --fail_threshold FAIL_THRESHOLD
+                            Round-trip distance (pixels) above which an alignment
+                            fails; in between it is written but marked SUBOPTIMAL.
+                            Default is 1.0.
       --skip_rotation_estimation
                             Fix the rotation at zero for all methods.
       --no_primary_angle_scan
@@ -79,8 +85,10 @@ Flags
                             numerical libraries (numpy / scipy) use all cores of the
                             machine. Default: no limit.
 
-See :ref:`alignment methods <methods>`, :ref:`angle scan <angle_scan>`,
-:ref:`dither alignment <dithers>` (dither modes, ``--distance_threshold``) and
+See :ref:`alignment methods <methods>` (and how :ref:`bright stars <bright_star_filter>`
+are handled), :ref:`angle scan <angle_scan>`,
+:ref:`dither alignment <dithers>` (dither modes, ``--distance_threshold``,
+``--fail_threshold``) and
 :ref:`reference flux scaling <scale_ref>` (``--scale-ref``, ``--ref_filter``,
 ``--ref_unit``).
 

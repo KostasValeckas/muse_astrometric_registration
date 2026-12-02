@@ -162,9 +162,34 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   saved with `_save_QA_figure` during a run are only written if it succeeds;
   exceptions in `run()` are logged and turned into a failed alignment (the run goes
   on). Nested runs (FFT direct fit before the scan) share the buffer.
-- **Status codes** (tables and QA): 1 direct and consistent, 0.5 composed or
-  mirrored, 0.7 inconsistent (never written to the output table), 0 failed,
-  -1 not attempted (targeted dither mode).
+- **Bright stars** (always on, no option): the same run() wrapper calls
+  `_handle_bright_stars` before every outermost run, per the class attribute
+  `bright_star_handling`: "crop" (FFT, OpticalFlow) aligns every alignment on
+  `filters.star_free_rectangle` and converts the result back to the whole frame
+  (`geometry.crop_parameters`, rotation about the frame centre; initial guesses
+  converted into the crop), falling back to smoothing if the rectangle is too
+  small; "smooth" (PointSources) smooths the stars in every alignment (science
+  and dither alike). Star
+  detection: `filters.remove_bright_stars_pair` (Moffat fit, star-like check incl.
+  beta > 1.6 to keep galaxy nuclei, same stars and radius in both frames). The QA
+  plot is written directly, not buffered. The pipeline's own frames (flux
+  normalisation, final difference images) are untouched. Tested on NGC4535 P3
+  and synthetic frames only.
+- **Status codes** (tables and QA, constants `STATUS_*` in `pipeline.py`):
+  1 direct and good (round trip <= `distance_threshold`, 0.1 px), 0.9 direct
+  and sub-optimal (<= `fail_threshold`, 1 px), 0.5 composed or mirrored from
+  good links, 0.4 composed through a sub-optimal link / anchor, 0.7
+  inconsistent (round trip > `fail_threshold`, or only one direction; never
+  written unless write_inconsistent), 0 failed, -1 not attempted (targeted
+  dither mode). Sub-optimal results are written with ALIGNMENT_QUALITY
+  SUBOPTIMAL (`QUALITY_COLUMNS` in `IO.py`) and warnings on the QA plots; the
+  hybrid prefers any good result over a sub-optimal one. Use the helpers
+  (`_is_usable_alignment`, `DIRECT_STATUSES`, `SUBOPTIMAL_STATUSES`) instead of
+  comparing with literal codes.
+- **Errors come from the round trip**: a pair measured in both directions is
+  reported as the mean of forward and inverted reverse, errors = half their
+  difference (`_mean_of_directions`); the methods' own errors are not reported.
+  Composed results add the round-trip errors of their links in quadrature.
 - **Sky conversion** happens only when the output table is written, with the WCS
   of the pointing grid (dither 1); errors go through the WCS Jacobian.
 - **Wrong reference units stop the run**: `flux.FluxScaleError` (raised by the
@@ -179,8 +204,10 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
 
 ## Known limitations (do not "fix" silently, see docs/known_limitations.rst)
 
-- Error estimates use simplifying assumptions and are not validated; the angle
-  scan error is too small (image noise shifts the whole scan curve).
+- Error estimates use simplifying assumptions and are not validated: the reported
+  errors are half the forward / reverse difference (two estimates only; they miss
+  errors shared by both directions). The angle scan error is too small (image
+  noise shifts the whole scan curve).
 - Direct rotation estimators of the methods disagree by ~0.1 degrees; the angle
   scan is the most stable, but can be pulled 0.2-0.9 degrees off.
 - Angle scan metric (`_scan_difference_metric`): the old metric divided each frame

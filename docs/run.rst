@@ -33,8 +33,12 @@ Flags
                             mostly for testing).
       --plot_headless       Generate plots without a GUI (use this on servers).
       --distance_threshold DISTANCE_THRESHOLD
-                            Round-trip distance (pixels) for the forward/reverse
-                            consistency checks. Default is 0.10.
+                            Round-trip distance (pixels) up to which a forward /
+                            reverse pair is good. Default is 0.10.
+      --fail_threshold FAIL_THRESHOLD
+                            Round-trip distance (pixels) above which an alignment
+                            fails; in between it is written but marked SUBOPTIMAL.
+                            Default is 1.0.
       --skip_rotation_estimation
                             Fix the rotation at zero, only the translation is fitted.
       --scan_for_angles     Estimate the rotation with the shared angle scan instead of
@@ -51,5 +55,7 @@ Flags
                             numerical libraries (numpy / scipy) use all cores of the
                             machine. Default: no limit.
 
-See :ref:`alignment methods <methods>`, :ref:`angle scan <angle_scan>`,
-:ref:`reference flux scaling <scale_ref>` and :ref:`dither alignment <dithers>`.
+See :ref:`alignment methods <methods>` (and how :ref:`bright stars <bright_star_filter>`
+are handled), :ref:`angle scan <angle_scan>`,
+:ref:`reference flux scaling <scale_ref>` and :ref:`dither alignment <dithers>`
+(consistency check, ``--distance_threshold``, ``--fail_threshold``).

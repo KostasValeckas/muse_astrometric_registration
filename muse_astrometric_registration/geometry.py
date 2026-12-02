@@ -287,6 +287,72 @@ def matrix_to_parameters(T, centre):
     return tx, ty, rotation_deg
 
 
+def _array_centre(shape):
+    """Rotation centre (x, y) of an array of `shape` (ny, nx), as
+    `pipeline._image_centre` (the centre scipy.ndimage.rotate rotates about)."""
+    return ((shape[1] - 1) / 2.0, (shape[0] - 1) / 2.0)
+
+
+def crop_parameters(tx, ty, rotation_deg, crop, full_shape, to_full=True):
+    """
+    Convert an alignment (tx, ty, rotation_deg: rotate about the frame centre,
+    then shift) between a crop of a frame and the whole frame.
+
+    The rotation is the same; the translation changes because the rotation
+    centre moves: t_full = t_crop + (I - R)(c_crop - c_full), with c_crop the
+    centre of the crop in full-frame pixels.
+
+    Parameters
+    ----------
+    tx, ty, rotation_deg : float
+        The alignment in the convention of the crop (`to_full` True) or of
+        the whole frame (`to_full` False).
+    crop : tuple
+        (y0, y1, x0, x1): the crop is frame[y0:y1, x0:x1].
+    full_shape : tuple
+        Shape (ny, nx) of the whole frame.
+    to_full : bool
+        True: crop -> whole frame; False: whole frame -> crop.
+
+    Returns
+    -------
+    tuple
+        (tx, ty, rotation_deg) in the other convention.
+    """
+    y0, y1, x0, x1 = crop
+    centre_crop = _array_centre((y1 - y0, x1 - x0))
+    centre_full = _array_centre(full_shape)
+
+    # crop pixel -> full frame pixel
+    shift = np.eye(3)
+    shift[:2, 2] = (x0, y0)
+
+    if to_full:
+        T = shift @ transformation_matrix(tx, ty, rotation_deg, centre_crop) @ np.linalg.inv(shift)
+        return matrix_to_parameters(T, centre_full)
+
+    T = np.linalg.inv(shift) @ transformation_matrix(tx, ty, rotation_deg, centre_full) @ shift
+    return matrix_to_parameters(T, centre_crop)
+
+
+def crop_translation_errors(tx_err, ty_err, rotation_err_deg, crop, full_shape):
+    """
+    Translation errors of an alignment measured on a crop, in the convention
+    of the whole frame (`crop_parameters`): the rotation error moves the
+    translation by (I - R)(c_crop - c_full), to first order by
+    rotation_err (radians) x the offset of the crop centre (x offset in ty,
+    y offset in tx), added in quadrature.
+    """
+    y0, y1, x0, x1 = crop
+    centre_crop = np.add(_array_centre((y1 - y0, x1 - x0)), (x0, y0))
+    dx, dy = centre_crop - np.asarray(_array_centre(full_shape))
+    sigma = np.radians(rotation_err_deg)
+    return (
+        float(np.hypot(tx_err, dy * sigma)),
+        float(np.hypot(ty_err, dx * sigma)),
+    )
+
+
 def detector_translation_to_sky_translation(wcs, dx, dy, logger=None):
     """
     Convert a detector/pixel translation (dx, dy) into

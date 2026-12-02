@@ -418,6 +418,22 @@ if __name__ == "__main__":
                 )
                 plotter.name = method
 
+                # the warning of a sub-optimal result, as in the pipeline
+                warning = ""
+                if (
+                    "ALIGNMENT_QUALITY" in table.colnames
+                    and str(table["ALIGNMENT_QUALITY"][r]).strip() == "SUBOPTIMAL"
+                ):
+                    roundtrip = (
+                        float(table["ROUNDTRIP_DISTANCE"][r])
+                        if "ROUNDTRIP_DISTANCE" in table.colnames
+                        else np.nan
+                    )
+                    warning = (
+                        f"\nWARNING: SUB-OPTIMAL alignment (round trip "
+                        f"{roundtrip:.3f} px)"
+                    )
+
                 plotter.plot_difference_image(
                     reference,
                     arrays[i],
@@ -428,7 +444,7 @@ if __name__ == "__main__":
                     show=False,
                     custom_title=(
                         f"Final alignment of pointing {pointing}, dither {i+1} "
-                        f"({exposures[i][2]})"
+                        f"({exposures[i][2]})" + warning
                     ),
                     flux_normalisation=flux,
                 )

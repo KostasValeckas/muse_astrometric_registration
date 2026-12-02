@@ -77,12 +77,19 @@ the :ref:`configuration file <conf>`:
 .. code-block:: text
 
     DATE_OBS, MJD_OBS, TPL_START, IEXPO_OBS, POINTING_OBS,
-    RA_OFFSET, RA_OFFSET_ERROR, DEC_OFFSET, DEC_OFFSET_ERROR, ROTANGLE, ROTATION_ERROR
+    RA_OFFSET, RA_OFFSET_ERROR, DEC_OFFSET, DEC_OFFSET_ERROR, ROTANGLE, ROTATION_ERROR,
+    ALIGNMENT_QUALITY, ROUNDTRIP_DISTANCE
 
 Offsets and their errors are in degrees of RA and Dec; the pixel errors are
 propagated through the WCS Jacobian, so they are always positive and correct for any
 position angle (but see :ref:`known limitations <known_limitations_errors>` on the
-error estimates). Failed and inconsistent alignments have null values. With
+error estimates; the errors come from the difference between the forward and the
+reverse alignment, see :ref:`consistency check <consistency_check>`). Failed and
+inconsistent alignments have null values. ``ALIGNMENT_QUALITY`` is ``GOOD``,
+``SUBOPTIMAL`` (round trip between ``--distance_threshold`` and
+``--fail_threshold``: use with care, the QA plots carry a warning) or ``NONE`` (no
+result); ``ROUNDTRIP_DISTANCE`` is the round trip in pixels (for a composed result
+the largest round trip of the measurements it is built from). With
 ``--scale-ref`` there are two more columns, ``FLUX_SCALE`` and ``BACKGROUND`` (see
 :ref:`reference flux scaling <scale_ref>`; NaN without a result; in the hybrid table
 taken from the same method as the offsets).
@@ -112,8 +119,9 @@ Dither tables
 
 ``{x,y,rotation}[_error]_dither_table_{pointing}_{method}.csv`` and
 ``success_dither_table_{pointing}_{method}.csv`` - the dither-to-dither tables
-(``table[a, b]`` is the alignment of dither a -> dither b; for the error tables see
-:ref:`known limitations <known_limitations_errors>`). These are also what the
+(``table[a, b]`` is the alignment of dither a -> dither b; for a pair measured in
+both directions the mean of the two, with errors of half their difference, see
+:ref:`consistency check <consistency_check>`). These are also what the
 hybrid run reads for the initial guesses. See :ref:`dither alignment <dithers>`.
 
 .. _final_difference_images:

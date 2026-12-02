@@ -14,6 +14,14 @@ All error estimation in the pipeline has been implemented with simplifying assum
 and not tested properly on large scale datasets for correctness. Do not use 
 these error estimations for scientific analysis.
 
+The reported errors come from the difference between the forward and the reverse
+alignment (half their difference, see :ref:`consistency check <consistency_check>`).
+That is only two estimates per alignment, so the error itself is very uncertain: two
+directions that agree by chance give a tiny error. It also misses every error the
+two directions share (the same wrong angle in both, the same feature mismatched,
+the scan pulled the same way). On the :ref:`worked example <worked_example>` these
+errors are 5 - 10 times smaller than the bootstrap errors of ``OpticalFlow``.
+
 Rotation angles
 ---------------
 
