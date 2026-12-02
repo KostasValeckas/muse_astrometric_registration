@@ -14,6 +14,7 @@ import sep
 from scipy.spatial import cKDTree
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib import patheffects
 from matplotlib.patches import ConnectionPatch, Ellipse
 from matplotlib.colors import LinearSegmentedColormap
 import os
@@ -74,6 +75,7 @@ import logging
 import time
 
 from muse_astrometric_registration.logger import format_elapsed
+from muse_astrometric_registration.IO import save_QA_plot, QA_EXTENSION
 from muse_astrometric_registration.stats import ternary_search, robust_residual_threshold
 
 
@@ -505,18 +507,18 @@ class AligmentMethod(ABC):
 
     def _save_QA_figure(self, filename, fig=None):
         """
-        Save a QA figure (`fig`, default the current pyplot figure): kept in
-        memory while a run() is in progress (written only if it succeeds),
-        written directly otherwise.
+        Save a QA figure (`fig`, default the current pyplot figure) as WebP
+        (`IO.save_QA_plot`): kept in memory while a run() is in progress
+        (written only if it succeeds), written directly otherwise.
         """
         fig = plt.gcf() if fig is None else fig
 
         if self._QA_buffer is None:
-            fig.savefig(filename)
+            save_QA_plot(fig, filename)
             return
 
         data = io.BytesIO()
-        fig.savefig(data, format=os.path.splitext(filename)[1].lstrip(".") or "png")
+        save_QA_plot(fig, data)
         self._QA_buffer.append((filename, data.getvalue()))
 
     def check_input(
@@ -821,12 +823,12 @@ class AligmentMethod(ABC):
                 + "\n"
             )
         self._save_QA_figure(
-            f"{self.QA_path}/difference_image_{obs_name}_{self.name}.png"
+            f"{self.QA_path}/difference_image_{obs_name}_{self.name}.{QA_EXTENSION}"
         )
 
         if self.logger:
             self.logger.info(
-                f"Saved difference image to {self.QA_path}/difference_image_{obs_name}_{self.name}.png"
+                f"Saved difference image to {self.QA_path}/difference_image_{obs_name}_{self.name}.{QA_EXTENSION}"
             )
 
         if show:
@@ -1013,7 +1015,7 @@ class AligmentMethod(ABC):
     ):
         """
         QA plot of the bright star handling of one alignment, saved as
-        bright_stars_{obs_name}_{name}.png in `QA_path` (directly, not
+        bright_stars_{obs_name}_{name}.webp in `QA_path` (directly, not
         buffered, so it is also there when the alignment fails).
 
         One row per frame (reference, input):
@@ -1026,9 +1028,11 @@ class AligmentMethod(ABC):
           otherwise the smoothed frame and the removed light (frame -
           smoothed, same stretch);
         - the radial profiles of the removed stars (pixels minus the fitted
-          plane, saturated core in grey) with their fitted Moffat profiles,
-          the removal radius and the level it is set from
-          (`filters.BRIGHT_STAR_LEVEL` x noise).
+          plane): the median per 1 px radius bin (markers, band 16 - 84 %,
+          saturated core as grey squares, the pixels as a faint haze), the
+          fitted Moffat profile (white line with a halo in the star colour),
+          the removal radius (dashed) and the level it is set from (dotted,
+          `filters.BRIGHT_STAR_LEVEL` x noise).
 
         Parameters
         ----------
@@ -1117,43 +1121,88 @@ class AligmentMethod(ABC):
             for source in kept:
                 axes[row, 0].plot(source["x"], source["y"], "x", color="yellow", ms=10, mew=2)
 
-            # radial profiles of the removed stars
+            # radial profiles of the removed stars. Data: the median of the
+            # pixels in 1 px radius bins (markers) with their 16 - 84 % range
+            # (band), the pixels themselves as a faint grey haze. Model: the
+            # fitted profile as a white line with a halo in the star colour.
             ax = axes[row, n_cols - 1]
             yy, xx = np.indices(frame.shape)
-            floor = 0.1 * scale / 3.0
+            core_labelled = False
             for k, source in enumerate(removed):
                 color = colors[k % len(colors)]
                 params = source["params"]
                 if params is None:
-                    ax.axvline(source["radius"], color=color, ls=":",
-                               label=f"{k + 1}: no fit, radius {source['radius']:.1f} px")
+                    ax.axvline(source["radius"], color=color, ls=":", lw=2,
+                               label=f"{k + 1}: no fit, removal radius {source['radius']:.1f} px")
                     continue
                 r = np.hypot(xx - source["x"], yy - source["y"])
                 near = finite & (r <= 1.5 * source["radius"] + 5)
                 plane = params[0] + params[1] * (xx - params[4]) + params[2] * (yy - params[5])
                 values = (frame - plane)[near]
-                model = (moffat_2d(params, xx, yy) - plane)[near]
+                radii_px = r[near]
                 core = source["core"][near]
-                ax.plot(r[near][~core], np.clip(values[~core], floor, None), ".",
-                        color=color, ms=2, alpha=0.4)
-                if np.any(core):
-                    ax.plot(r[near][core], np.clip(values[core], floor, None), ".",
-                            color="grey", ms=2, alpha=0.6)
-                order = np.argsort(r[near])
-                ax.plot(r[near][order], np.clip(model[order], floor, None), "-", color=color, lw=1.5,
-                        label=(f"{k + 1}: FWHM {source['fwhm']:.1f} px, beta {source['beta']:.2f}"
-                               f"{', saturated' if source['saturated'] else ''}, "
-                               f"radius {source['radius']:.1f} px"
+                # values <= 0 cannot be shown on the log axis
+                positive = values > 0
+                ax.plot(radii_px[positive], values[positive], ",", color="0.45",
+                        alpha=0.15, zorder=1)
+
+                # binned profile of the fitted (non-core) pixels
+                use = ~core
+                edges = np.arange(0.0, float(np.max(radii_px)) + 1.0, 1.0)
+                centres, medians, lows, highs = [], [], [], []
+                for lo, hi in zip(edges[:-1], edges[1:]):
+                    in_bin = use & (radii_px >= lo) & (radii_px < hi)
+                    if np.sum(in_bin) < 3:
+                        continue
+                    p16, p50, p84 = np.percentile(values[in_bin], [16, 50, 84])
+                    if p50 <= 0:
+                        continue
+                    centres.append(0.5 * (lo + hi))
+                    medians.append(p50)
+                    # no band where the spread reaches zero (log axis)
+                    lows.append(p16 if p16 > 0 else np.nan)
+                    highs.append(p84)
+                if centres:
+                    lows = np.array(lows)
+                    ax.fill_between(centres, lows, highs, where=np.isfinite(lows),
+                                    color=color, alpha=0.2, lw=0, zorder=2)
+                    # markers on top of the model line, so they stay visible
+                    # where data and model agree
+                    ax.plot(centres, medians, "o", color=color, ms=4.5,
+                            markeredgecolor="black", markeredgewidth=0.6, zorder=6,
+                            label=f"{k + 1}: data (median per 1 px, band 16 - 84 %)")
+                if np.any(core & positive):
+                    ax.plot(radii_px[core & positive], values[core & positive], "s",
+                            color="0.6", ms=2.5, zorder=6,
+                            label=None if core_labelled else "saturated core (not fitted)")
+                    core_labelled = True
+
+                # the fitted profile (circularised: alpha = sqrt(alpha_1 alpha_2))
+                amplitude, alpha_1, alpha_2, beta = params[3], params[6], params[7], params[9]
+                model_radii = np.linspace(0.0, float(np.max(radii_px)), 400)
+                model = amplitude * (1.0 + model_radii**2 / (alpha_1 * alpha_2)) ** (-beta)
+                halo = [patheffects.Stroke(linewidth=6, foreground=color), patheffects.Normal()]
+                ax.plot(model_radii, model, "-", color="white", lw=2, zorder=4,
+                        path_effects=halo,
+                        label=(f"{k + 1}: fitted Moffat, FWHM {source['fwhm']:.1f} px, beta {source['beta']:.2f}"
+                               f"{', saturated' if source['saturated'] else ''}"
                                + (f" ({source['note']})" if source["note"] else "")))
-                ax.axvline(source["radius"], color=color, ls="--", lw=1)
+                ax.axvline(source["radius"], color=color, ls="--", lw=2, zorder=5,
+                           label=f"{k + 1}: removal radius {source['radius']:.1f} px")
             if np.isfinite(noise):
-                ax.axhline(BRIGHT_STAR_LEVEL * noise, color="white", ls=":", lw=1,
-                           label=f"{BRIGHT_STAR_LEVEL:g} x noise ({noise:.3g})")
+                ax.axhline(BRIGHT_STAR_LEVEL * noise, color="white", ls=":", lw=2, zorder=5,
+                           label=f"{BRIGHT_STAR_LEVEL:g} x noise ({noise:.3g}): sets the radius")
             ax.set_yscale("log")
             ax.set_xlabel("Distance from the star (px)")
             ax.set_ylabel("Pixel value - fitted background")
-            ax.set_title(f"{label}: radial profiles (grey: saturated core, not fitted)")
-            ax.legend(fontsize=8, loc="upper right")
+            fitted = [s_ for s_ in removed if s_["params"] is not None]
+            if np.isfinite(noise) and noise > 0 and fitted:
+                # down to a tenth of the noise level (the radius is set at 1x),
+                # up to just above the brightest fitted star
+                top = 3.0 * max(s_["params"][3] for s_ in fitted)
+                ax.set_ylim(0.1 * BRIGHT_STAR_LEVEL * noise, top)
+            ax.set_title(f"{label}: radial profiles of the removed stars")
+            ax.legend(fontsize=7, loc="upper right")
 
         if crop is not None:
             mode = "aligned on the largest star-free rectangle (green)"
@@ -1168,8 +1217,8 @@ class AligmentMethod(ABC):
         )
         plt.tight_layout()
 
-        filename = f"{self.QA_path}/bright_stars_{obs_name}_{self.name}.png"
-        fig.savefig(filename)
+        filename = f"{self.QA_path}/bright_stars_{obs_name}_{self.name}.{QA_EXTENSION}"
+        save_QA_plot(fig, filename)
 
         if self.logger:
             self.logger.info(f"Saved bright star QA plot to {filename}")
@@ -1284,11 +1333,13 @@ class AligmentMethod(ABC):
 
         plt.suptitle(f"\n Failed aligment for {obs_name}, method: {self.name}")
 
-        plt.savefig(f"{self.QA_path}/failed_aligment_{obs_name}_{self.name}.png")
+        save_QA_plot(
+            plt.gcf(), f"{self.QA_path}/failed_aligment_{obs_name}_{self.name}.{QA_EXTENSION}"
+        )
 
         if self.logger:
             self.logger.info(
-                f"Saved failed alignment image to {self.QA_path}/failed_aligment_{obs_name}_{self.name}.png"
+                f"Saved failed alignment image to {self.QA_path}/failed_aligment_{obs_name}_{self.name}.{QA_EXTENSION}"
             )
 
         if show:
@@ -2534,7 +2585,7 @@ class AligmentMethod(ABC):
 
         fig.tight_layout()
 
-        filename = f"{self.QA_path}/angle_scan_model_{obs_name}_{self.name}.png"
+        filename = f"{self.QA_path}/angle_scan_model_{obs_name}_{self.name}.{QA_EXTENSION}"
         self._save_QA_figure(filename, fig)
 
         if self.logger:
@@ -3555,7 +3606,7 @@ class PointSources(AligmentMethod):
            sources should follow the curve; a long tail inside the threshold
            means the scatter is not gaussian (e.g. a few poor centroids).
 
-        Saved to `point_sources_{obs_name}_{name}.png`.
+        Saved to `point_sources_{obs_name}_{name}.webp`.
         """
         source_list = np.asarray(source_list, float)
         target_list = np.asarray(target_list, float)
@@ -3898,7 +3949,7 @@ class PointSources(AligmentMethod):
         fig.tight_layout(rect=(0, 0, 1, 0.95))
 
         if save:
-            filename = f"{self.QA_path}/point_sources_{obs_name}_{self.name}.png"
+            filename = f"{self.QA_path}/point_sources_{obs_name}_{self.name}.{QA_EXTENSION}"
             self._save_QA_figure(filename, fig)
             if self.logger:
                 self.logger.info(f"Saved point source QA plot to {filename}")
@@ -5449,12 +5500,12 @@ class FFT(AligmentMethod):
         fig.tight_layout()
 
         self._save_QA_figure(
-            f"{self.QA_path}/translation_progression_{obs_name}_{self.name}.png", fig
+            f"{self.QA_path}/translation_progression_{obs_name}_{self.name}.{QA_EXTENSION}", fig
         )
 
         if self.logger:
             self.logger.info(
-                f"Saved translation progression plot to {self.QA_path}/translation_progression_{obs_name}_{self.name}.png"
+                f"Saved translation progression plot to {self.QA_path}/translation_progression_{obs_name}_{self.name}.{QA_EXTENSION}"
             )
 
         if show:
@@ -5750,13 +5801,13 @@ class FFT(AligmentMethod):
         fig.tight_layout()
 
         self._save_QA_figure(
-            f"{self.QA_path}/translation_peak_{obs_name}_{self.name}.png", fig
+            f"{self.QA_path}/translation_peak_{obs_name}_{self.name}.{QA_EXTENSION}", fig
         )
 
         if self.logger:
             self.logger.info(
                 f"Saved translation peak plot to "
-                f"{self.QA_path}/translation_peak_{obs_name}_{self.name}.png"
+                f"{self.QA_path}/translation_peak_{obs_name}_{self.name}.{QA_EXTENSION}"
             )
 
         if show:
@@ -6805,11 +6856,11 @@ class FFT(AligmentMethod):
             plt.grid()
 
             if save_QA:
-                self._save_QA_figure(f"{self.QA_path}/eps_vs_sigma_{obs_name}.png")
+                self._save_QA_figure(f"{self.QA_path}/eps_vs_sigma_{obs_name}.{QA_EXTENSION}")
                 if self.logger:
                     self.logger.info(
                         f"Saved QA plot of eps vs sigma to "
-                        f"{self.QA_path}/eps_vs_sigma_{obs_name}.png"
+                        f"{self.QA_path}/eps_vs_sigma_{obs_name}.{QA_EXTENSION}"
                     )
 
             if show_QA:
@@ -7632,7 +7683,7 @@ class OpticalFlow(AligmentMethod):
             Extra title lines (pre-warp, iterations, validation checks).
 
         save, show : bool
-            Save to `flow_field_{obs_name}_{name}.png` / show the plot.
+            Save to `flow_field_{obs_name}_{name}.webp` / show the plot.
         """
         if fit is not None:
             src, dst, inliers = fit["src"], fit["dst"], fit["inliers"]
@@ -7864,7 +7915,7 @@ class OpticalFlow(AligmentMethod):
         fig.tight_layout(rect=(0, 0, 1, 1.0 - 0.017 * max(3, n_lines)))
 
         if save:
-            filename = f"{self.QA_path}/flow_field_{obs_name}_{self.name}.png"
+            filename = f"{self.QA_path}/flow_field_{obs_name}_{self.name}.{QA_EXTENSION}"
             self._save_QA_figure(filename, fig)
             if self.logger:
                 self.logger.info(f"Saved flow field QA plot to {filename}")

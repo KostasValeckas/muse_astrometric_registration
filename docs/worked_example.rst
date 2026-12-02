@@ -55,7 +55,7 @@ Trimmed (the date in the log names is the start time of the run):
         Hybrid_alignment_output_table.fits
         aligment_log_2026-11-30_15-47-19.log
         final_difference_images/
-            difference_image_1_dither_{1,2,3,4}_final_FFT.png
+            difference_image_1_dither_{1,2,3,4}_final_FFT.webp
         secondary_OpticalFlow/
             OpticalFlow_alignment_output_table.fits
             aligment_log_2026-11-30_15-32-19.log
@@ -63,7 +63,7 @@ Trimmed (the date in the log names is the start time of the run):
             success_dither_table_1_OpticalFlow.csv
             run_manifest.json
             aligment_QA/
-                combined/1_combined_QA_OpticalFlow.png
+                combined/1_combined_QA_OpticalFlow.webp
                 dithers/    difference_image_*, flow_field_*  (all dither pairs)
                 science/    difference_image_*, flow_field_*
         tertiary_PointSources/
@@ -73,7 +73,7 @@ Trimmed (the date in the log names is the start time of the run):
             aligment_log_2026-11-30_15-35-43.log
             ...
             aligment_QA/
-                combined/1_combined_QA_FFT.png
+                combined/1_combined_QA_FFT.webp
                 science/    angle_scan_model_*, difference_image_*, eps_vs_sigma_*,
                             translation_peak_*, translation_progression_*
 
@@ -226,7 +226,7 @@ QA plots
     :width: 100%
     :alt: Final difference image of dither 2
 
-    ``final_difference_images/difference_image_1_dither_2_final_FFT.png``. The
+    ``final_difference_images/difference_image_1_dither_2_final_FFT.webp``. The
     title gives the final offsets (dx = -6.68 px, dy = -0.21 px, 0.27 degrees,
     measured with FFT). **Top:** reference (red) and dither 2 (blue) before and
     after the alignment, and their contours. Before the alignment the contours are
@@ -241,7 +241,7 @@ QA plots
     :width: 100%
     :alt: Combined QA report of pointing 1, FFT
 
-    ``primary_FFT/aligment_QA/combined/1_combined_QA_FFT.png``, the one-page
+    ``primary_FFT/aligment_QA/combined/1_combined_QA_FFT.webp``, the one-page
     report of the pointing. **Top:** the 4 dithers and the reference, all on the
     grid of dither 1. **Middle:** the result and the status of every dither (all
     SUCCESS). **Bottom:** the dither - dither tables; they are all "NOT RUN",
@@ -252,7 +252,7 @@ QA plots
     :width: 100%
     :alt: Angle scan QA plot of dither 2
 
-    ``primary_FFT/aligment_QA/science/angle_scan_model_1_dither_2_to_reference_FFT.png``.
+    ``primary_FFT/aligment_QA/science/angle_scan_model_1_dither_2_to_reference_FFT.webp``.
     **Left:** the whole scan: the ternary search points (grey; the two at 1.0 are
     angles where no translation was found, the warnings in the log) and the fine
     scan between 0.1 and 0.4 degrees. **Middle:** the fine scan (24 points used,
@@ -265,7 +265,7 @@ QA plots
     :width: 100%
     :alt: Point source QA plot of dither 2
 
-    ``tertiary_PointSources/aligment_QA/science/point_sources_1_dither_2_to_reference_PointSources.png``.
+    ``tertiary_PointSources/aligment_QA/science/point_sources_1_dither_2_to_reference_PointSources.webp``.
     18 sources are matched between the reference and dither 2 (mostly in the
     star forming regions on the left and in the centre of the frame), 16 are
     accepted and 2 rejected. The measured displacements (top right) all point in

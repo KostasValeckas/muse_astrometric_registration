@@ -16,7 +16,14 @@ from collections import deque
 
 from muse_astrometric_registration.methods import NoAlignment
 
-from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs, make_table_entry, write_final_results
+from muse_astrometric_registration.IO import (
+    read_fits_image,
+    extract_image_wcs,
+    make_table_entry,
+    write_final_results,
+    save_QA_plot,
+    QA_EXTENSION,
+)
 from muse_astrometric_registration.flux import (
     DEFAULT_REFERENCE_FILTER,
     REFERENCE_FILTERS,
@@ -1211,7 +1218,7 @@ class AlignmentPipeline:
                     )
                 save_path = pathlib.Path(save_path)
                 save_path.mkdir(parents=True, exist_ok=True)
-                fig.savefig(save_path / f"{obs_title}_dither_alignment.png")
+                save_QA_plot(fig, save_path / f"{obs_title}_dither_alignment.{QA_EXTENSION}")
             if show:
                 plt.show()
             else:
@@ -2077,8 +2084,10 @@ class AlignmentPipeline:
         if owns_figure:
             fig.tight_layout(rect=[0, 0, 1, 0.96])
             if save:
-                fig.savefig(
-                    QA_dir_science / f"{pointing}_dither_to_reference_QA.png", dpi=200
+                save_QA_plot(
+                    fig,
+                    QA_dir_science / f"{pointing}_dither_to_reference_QA.{QA_EXTENSION}",
+                    dpi=200,
                 )
             if show:
                 plt.show()
@@ -2158,8 +2167,9 @@ class AlignmentPipeline:
         fig.tight_layout(rect=[0, 0, 1, 0.96])
         if save:
             pathlib.Path(QA_dir_combined).mkdir(parents=True, exist_ok=True)
-            fig.savefig(
-                QA_dir_combined / f"{pointing}_combined_QA_{self.aligner.name}.png",
+            save_QA_plot(
+                fig,
+                QA_dir_combined / f"{pointing}_combined_QA_{self.aligner.name}.{QA_EXTENSION}",
                 dpi=200,
                 bbox_inches="tight",
             )
@@ -2607,7 +2617,7 @@ class AlignmentPipeline:
 
         return (
             pathlib.Path(self.aligner.QA_path)
-            / f"difference_image_{obs_name}_{self.aligner.name}.png"
+            / f"difference_image_{obs_name}_{self.aligner.name}.{QA_EXTENSION}"
         )
 
     def _failed_table_row(self, filename):
@@ -3176,7 +3186,7 @@ class AlignmentPipeline:
 
                         self.reported_science_images[(pointing, i)] = (
                             QA_dir_science
-                            / f"difference_image_{image_obs_name}_{self.aligner.name}.png"
+                            / f"difference_image_{image_obs_name}_{self.aligner.name}.{QA_EXTENSION}"
                         )
 
                         final_image = self._plot_final_difference_image(

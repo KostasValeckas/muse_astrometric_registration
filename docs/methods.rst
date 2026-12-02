@@ -34,7 +34,7 @@ background in both frames (see :ref:`bright stars <bright_star_filter>`); the
 detection threshold is relative to each frame, so it does not depend on the unit of
 the reference.
 
-Every alignment gets a QA plot ``point_sources_*.png``: the numbered matched
+Every alignment gets a QA plot ``point_sources_*.webp``: the numbered matched
 sources in both frames (accepted / rejected), the measured displacements, the fit
 residuals in the frame and in the (dx, dy) plane with the threshold, and a
 histogram of the residual lengths against the expected Rayleigh distribution.
@@ -43,7 +43,7 @@ histogram of the residual lengths against the expected Rayleigh distribution.
     :width: 100%
     :alt: PointSources QA plot
 
-    ``point_sources_*.png`` for dither 2 to the reference of the :ref:`worked
+    ``point_sources_*.webp`` for dither 2 to the reference of the :ref:`worked
     example <worked_example>`. 18 sources were matched, 16 accepted and 2 rejected
     (red) by the 0.84 px threshold. **Top:** the matched sources in the reference
     and the input, and the measured displacements (~7 px to the left). **Bottom:**
@@ -71,14 +71,14 @@ Errors come from a spatial block bootstrap of the flow vectors (5x5 tiles). If t
 inliers lie in too few tiles for the bootstrap, a conservative fallback is used
 (residual scatter of the flow vectors over sqrt(number of tiles)), never 0.
 
-Every alignment gets a flow field QA plot ``flow_field_*.png``: the measured flow,
+Every alignment gets a flow field QA plot ``flow_field_*.webp``: the measured flow,
 the fitted rigid model, the residual flow and the residual vectors.
 
 .. figure:: pictures/methods_flow_field.png
     :width: 100%
     :alt: OpticalFlow QA plot
 
-    ``flow_field_*.png`` for dither 2 to the reference of the :ref:`worked example
+    ``flow_field_*.webp`` for dither 2 to the reference of the :ref:`worked example
     <worked_example>`. **Top left:** the measured flow vectors, with the outliers
     in red (2597 of 3249 vectors are inliers). **Top right:** the fitted rigid model
     on the same arrow scale (~7 px shift). **Bottom:** the residual flow of the
@@ -93,7 +93,7 @@ passes the forward/reverse consistency check):
   this the flow of smooth fields stays at zero (a 3.6 px shift came out as 0.02 px).
 * Control-shift check: the input aligned with the result is shifted by a known
   (1.7, -2.3) px, and the flow must recover that shift within 0.3 px. If not, the
-  alignment is set as failed (only ``failed_aligment_*.png``); the log states the
+  alignment is set as failed (only ``failed_aligment_*.webp``); the log states the
   recovered error.
 
 Outliers are rejected with an adaptive threshold (see :ref:`outliers`), limits
@@ -114,7 +114,7 @@ filter scales (sigmas), with a known control offset as a self-check. A translati
 is accepted when several consecutive sigmas agree, the control offset is recovered
 (``control_tol``, 0.05 px), and the peak has at least 90% of the control peak SNR
 and a similar shape (elliptical Gaussian fits, shown in the
-``translation_peak_*.png`` QA plots). With an initial guess, the peak is only
+``translation_peak_*.webp`` QA plots). With an initial guess, the peak is only
 searched within +/- 1 px of it.
 
 The direct rotation estimate compares the band-passed frames in polar Fourier
@@ -125,13 +125,13 @@ those that recover the control rotation is used. With the :ref:`angle scan
 estimate is only the first check before the scan.
 
 FFT makes three method-specific QA plots per alignment (and the
-``angle_scan_model_*.png`` plot of the angle scan):
+``angle_scan_model_*.webp`` plot of the angle scan):
 
 .. figure:: pictures/methods_fft_translation_peak.png
     :width: 100%
     :alt: FFT translation peak QA plot
 
-    ``translation_peak_*.png`` for dither 2 to the reference of the :ref:`worked
+    ``translation_peak_*.webp`` for dither 2 to the reference of the :ref:`worked
     example <worked_example>`. **Left:** the main and the control correlation
     peaks with the expected, integer and refined peak positions and the fitted
     FWHM. **Middle:** x and y cuts through the main peak. **Right:** the fitted
@@ -143,7 +143,7 @@ FFT makes three method-specific QA plots per alignment (and the
     :align: center
     :alt: FFT translation progression QA plot
 
-    ``translation_progression_*.png``: the translation estimate at every sigma
+    ``translation_progression_*.webp``: the translation estimate at every sigma
     (accepted / rejected), the group of consecutive sigmas that agree within the
     tolerance (circled), and the final estimate with the error of the mean.
 
@@ -152,7 +152,7 @@ FFT makes three method-specific QA plots per alignment (and the
     :align: center
     :alt: FFT direct rotation estimate per sigma
 
-    ``eps_vs_sigma_*.png``: the direct rotation estimate (eps, the rotation is
+    ``eps_vs_sigma_*.webp``: the direct rotation estimate (eps, the rotation is
     -eps) at every sigma, and the sigma that was used (dashed). Here the estimate
     varies between -0.30 and -0.47 degrees with sigma, which is why the direct
     rotation fits are not precise to sub-degree level, see :ref:`known limitations
@@ -216,11 +216,14 @@ The stars are found the same way for all methods:
 Only the frames the methods align are changed: the flux normalisation and the final
 difference images use the original frames (the difference images that the methods
 save during an alignment show the cropped or smoothed frames). Every alignment with
-a star gets a QA plot ``bright_stars_*.png`` (also when the alignment fails): for
+a star gets a QA plot ``bright_stars_*.webp`` (also when the alignment fails): for
 both frames the frame with the stars (circles: radius), the kept candidates
 (crosses) and the star-free rectangle (green; dashed if it was too small), the
 aligned area (crop) or the smoothed frame and the removed light, and the radial
-profiles of the stars with their fitted profiles. The log has one line per candidate
+profiles of the stars: the data as the median per 1 px radius bin (markers, with the
+16 - 84 % spread as a band; grey squares: saturated core, not fitted), the fitted
+profile as a white line with a halo in the star colour, the removal radius (dashed)
+and the noise level it is set from (dotted). The log has one line per candidate
 ("Bright star filter (...): source at ...") and the rectangle that was used
 ("Bright stars in ...: aligning the largest star-free rectangle ...").
 
@@ -294,7 +297,7 @@ for free. ``NoAlignment`` is the smallest working example. The steps are:
 
 #. **QA plots.** Call ``self.plot_difference_image`` for a successful alignment
    and ``self.plot_failed_aligment`` for a failed one. Save your own plots with
-   ``self._save_QA_figure(f"{self.QA_path}/my_plot_{obs_name}.png")``: plots made
+   ``self._save_QA_figure(f"{self.QA_path}/my_plot_{obs_name}.{QA_EXTENSION}")``: plots made
    during ``run()`` are only written if the alignment succeeds. An unexpected
    error in ``run()`` is logged with its traceback and the alignment is set as
    failed, so a long run does not stop.

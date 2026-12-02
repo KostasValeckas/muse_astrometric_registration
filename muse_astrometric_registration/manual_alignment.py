@@ -67,8 +67,10 @@ VALUE_COLUMNS = (
 )
 
 # round-trip distance (pixels) for a consistent refinement, the default
-# distance_threshold of the pipeline
+# distance_threshold of the pipeline, and the default fail_threshold (up to
+# which it is sub-optimal)
 DISTANCE_THRESHOLD = 0.10
+FAIL_THRESHOLD = 1.0
 
 # default step sizes of the keyboard controls
 TRANSLATION_STEP = 0.5  # pixels
@@ -594,7 +596,13 @@ def save_alignment(
     """
 
     from astropy.table import Table
-    from muse_astrometric_registration.IO import make_table_entry, write_final_results, FLUX_COLUMNS
+    from muse_astrometric_registration.IO import (
+        make_table_entry,
+        write_final_results,
+        FLUX_COLUMNS,
+        QUALITY_COLUMNS,
+        QA_EXTENSION,
+    )
     from muse_astrometric_registration.flux import fit_flux_normalisation, shift_image_with_nans
     from muse_astrometric_registration.geometry import (
         detector_translation_to_sky_translation,
@@ -623,6 +631,19 @@ def save_alignment(
         ROTANGLE=state["rot"],
         ROTATION_ERROR=state["rot_error"],
     )
+
+    # quality as in the pipeline if the refinement was verified both ways
+    # (round trip), else MANUAL (not checked)
+    roundtrip = state.get("roundtrip", np.nan)
+    if not np.isfinite(roundtrip):
+        quality = "MANUAL"
+    elif roundtrip <= DISTANCE_THRESHOLD:
+        quality = "GOOD"
+    elif roundtrip <= FAIL_THRESHOLD:
+        quality = "SUBOPTIMAL"
+    else:
+        quality = "INCONSISTENT"
+    values.update(zip(QUALITY_COLUMNS, (quality, roundtrip)))
 
     # flux normalisation for the saved offsets, if the run has it
     flux = None
@@ -664,6 +685,7 @@ def save_alignment(
         path=str(manual_dir),
         logger=logger,
         flux_columns=[flux] if flux is not None else None,
+        quality_columns=[(quality, roundtrip)],
     )
 
     # 2) the output table of the run with this row replaced; earlier manual
@@ -731,7 +753,7 @@ def save_alignment(
         obs_name,
         custom_title=f"{obs_name}: {state['method']} alignment",
     )
-    written.append(f"difference_image_{obs_name}_{state['method']}.png")
+    written.append(f"difference_image_{obs_name}_{state['method']}.{QA_EXTENSION}")
 
     if logger:
         logger.info(

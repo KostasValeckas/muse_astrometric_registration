@@ -35,7 +35,7 @@ Rotation angles
 
 * **The angle scan is the most stable approach so far, but not infallible.** For
   this reason it is on by default for the primary method of the
-  :ref:`hybrid run <hybrid>`. Check the angle scan QA plots (``angle_scan_model_*.png``) and
+  :ref:`hybrid run <hybrid>`. Check the angle scan QA plots (``angle_scan_model_*.webp``) and
   the :ref:`final difference images <final_difference_images>`, especially for exposures with few features or
   strong artifacts.
 

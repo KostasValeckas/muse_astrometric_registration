@@ -127,9 +127,11 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   `# TODO:` for known shortcuts.
 - Keep the existing identifier spellings, even the misspelled ones
   (`AligmentMethod`, `aligment_method`, `plot_failed_aligment`, `aligment_QA`,
-  `aligment_log_*.log`, `failed_aligment_*.png`, `succes_table` / `sucess_table`):
+  `aligment_log_*.log`, `failed_aligment_*.webp`, `succes_table` / `sucess_table`):
   they are part of file names and the API.
-- QA plots go to `self.QA_path`, with `{obs_name}_{self.name}` in the file name.
+- QA plots go to `self.QA_path`, with `{obs_name}_{self.name}` in the file name,
+  saved with `_save_QA_figure` / `IO.save_QA_plot` as WebP (`IO.QA_EXTENSION`);
+  never call `savefig` directly.
 - In `run.py` / `hybrid_pipeline.py` / `manual_alignment.py`, the command line
   code is in `main()`, and the heavy imports come after the matplotlib backend is
   chosen (`--plot_headless`).

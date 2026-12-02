@@ -182,6 +182,35 @@ def make_table_entry(
     return table_entry
 
 
+# QA plots are saved as lossy WebP (quality 90): 3 - 5 times smaller than PNG
+# (most QA plots show noisy image panels, which PNG cannot compress), and no
+# visible difference, also for text and thin lines. All QA plots are saved with
+# `save_QA_plot` and named with `QA_EXTENSION`.
+QA_EXTENSION = "webp"
+QA_WEBP_QUALITY = 90
+
+
+def save_QA_plot(fig, target, **savefig_kwargs):
+    """
+    Save the QA figure `fig` as WebP (lossy, `QA_WEBP_QUALITY`).
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        The figure.
+    target : str, pathlib.Path or file object
+        Where to write it (file names end in ``.{QA_EXTENSION}``).
+    **savefig_kwargs
+        Passed on to ``Figure.savefig`` (e.g. dpi, bbox_inches).
+    """
+    fig.savefig(
+        target,
+        format=QA_EXTENSION,
+        pil_kwargs={"quality": QA_WEBP_QUALITY},
+        **savefig_kwargs,
+    )
+
+
 # flux normalisation columns (only with --scale-ref), as in pymusepipe's
 # OFFSET table: reference = FLUX_SCALE * (MUSE + BACKGROUND)
 FLUX_COLUMNS = ["FLUX_SCALE", "BACKGROUND"]

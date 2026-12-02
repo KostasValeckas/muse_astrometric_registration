@@ -15,7 +15,7 @@ images of a ``--scale-ref`` run).
 
 Written to ``--images_dir`` (default ``<output_dir>/final_difference_images_flux``):
 
-- ``difference_image_{pointing}_dither_{i}_final_{method}.png`` per exposure,
+- ``difference_image_{pointing}_dither_{i}_final_{method}.webp`` per exposure,
 - ``{table}_alignment_output_table_flux.fits``: the output table of the run
   with the columns FLUX_SCALE and BACKGROUND added (NaN without a result),
 - the log.

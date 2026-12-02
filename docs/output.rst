@@ -18,10 +18,10 @@ pointing with 4 dithers), as shown by ``tree -L 2``:
     NGC1365_short_HYBRID
     ├── aligment_log_2026-11-25_16-00-09.log
     ├── final_difference_images
-    │   ├── difference_image_1_dither_1_final_FFT.png
-    │   ├── difference_image_1_dither_2_final_FFT.png
-    │   ├── difference_image_1_dither_3_final_FFT.png
-    │   └── difference_image_1_dither_4_final_FFT.png
+    │   ├── difference_image_1_dither_1_final_FFT.webp
+    │   ├── difference_image_1_dither_2_final_FFT.webp
+    │   ├── difference_image_1_dither_3_final_FFT.webp
+    │   └── difference_image_1_dither_4_final_FFT.webp
     ├── Hybrid_alignment_output_table.fits
     ├── primary_FFT
     │   ├── aligment_log_2026-11-25_15-47-11.log
@@ -56,17 +56,17 @@ targeted dither mode no dither alignment was needed):
     NGC1365_short_HYBRID/primary_FFT
     └── aligment_QA
         ├── combined
-        │   └── 1_combined_QA_FFT.png
+        │   └── 1_combined_QA_FFT.webp
         └── science
-            ├── angle_scan_model_1_dither_2_to_reference_FFT.png
-            ├── difference_image_1_dither_2_to_reference_FFT.png
-            ├── eps_vs_sigma_1_dither_2_to_reference.png
-            ├── translation_peak_1_dither_2_to_reference_FFT.png
-            └── translation_progression_1_dither_2_to_reference_FFT.png
+            ├── angle_scan_model_1_dither_2_to_reference_FFT.webp
+            ├── difference_image_1_dither_2_to_reference_FFT.webp
+            ├── eps_vs_sigma_1_dither_2_to_reference.webp
+            ├── translation_peak_1_dither_2_to_reference_FFT.webp
+            └── translation_progression_1_dither_2_to_reference_FFT.webp
 
 Every alignment is also run in the opposite direction
 (``..._reference_to_dither_2_...``), and the result that is reported gets a
-``difference_image_1_dither_2_final_FFT.png``.
+``difference_image_1_dither_2_final_FFT.webp``.
 
 Output table
 ------------
@@ -124,13 +124,20 @@ both directions the mean of the two, with errors of half their difference, see
 :ref:`consistency check <consistency_check>`). These are also what the
 hybrid run reads for the initial guesses. See :ref:`dither alignment <dithers>`.
 
+QA plot format
+--------------
+
+All QA plots are saved as WebP (lossy, quality 90): 3 - 5 times smaller than PNG,
+with no visible difference. Browsers, image viewers on current systems and VS Code
+open them.
+
 .. _final_difference_images:
 
 Final difference images
 -----------------------
 
 Every reported result gets a final difference image,
-``aligment_QA/science/difference_image_{pointing}_dither_{i}_final_{method}.png``,
+``aligment_QA/science/difference_image_{pointing}_dither_{i}_final_{method}.webp``,
 always with the exposure shifted onto the reference by the final offsets (whether
 they were measured forward, are the inverse of the reverse measurement, or were
 composed via other dithers). These are the images copied to
@@ -150,7 +157,7 @@ QA plots
 QA plots: difference images (also for failed, mirrored and composed alignments),
 angle scans, FFT peak and progression plots, optical flow fields, point source
 matches, and a one-page report per pointing. A failed alignment only gets its failed
-difference image (``failed_aligment_*.png``): the other QA plots of an alignment are
+difference image (``failed_aligment_*.webp``): the other QA plots of an alignment are
 held back until it succeeds.
 
 Example QA plots are shown for every :ref:`method <methods>`, the

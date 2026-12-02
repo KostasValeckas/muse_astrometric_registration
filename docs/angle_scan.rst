@@ -46,7 +46,7 @@ The scan itself:
    outside the fine scan. The angle error comes from a block bootstrap of the fit
    residuals.
 
-The QA plot ``angle_scan_model_*.png`` shows the scan, the fit and its residuals,
+The QA plot ``angle_scan_model_*.webp`` shows the scan, the fit and its residuals,
 and the translation per angle with its trend and residuals:
 
 .. figure:: pictures/angle_scan_model_example.png

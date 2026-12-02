@@ -230,7 +230,8 @@ def collect_difference_images(config, roles_used, pipelines, output_dir, logger=
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # remove images from earlier runs, so only the current results are in here
-    old_images = list(output_dir.glob("*.png"))
+    # (also the PNG images of runs before the QA plots were WebP)
+    old_images = list(output_dir.glob("*.png")) + list(output_dir.glob("*.webp"))
     if old_images and logger:
         logger.info(f"Removing {len(old_images)} old images from {output_dir}")
     for old_image in old_images:
