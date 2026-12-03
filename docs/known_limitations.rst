@@ -22,6 +22,11 @@ two directions share (the same wrong angle in both, the same feature mismatched,
 the scan pulled the same way). On the :ref:`worked example <worked_example>` these
 errors are 5 - 10 times smaller than the bootstrap errors of ``OpticalFlow``.
 
+For ``PointSources``, the two directions fit the same matched sources, so they
+agree almost exactly by construction. Its errors are therefore the larger of the
+round-trip errors and its own least-squares errors (as for every result a method
+marks as sub-optimal itself).
+
 Rotation angles
 ---------------
 
@@ -39,28 +44,15 @@ Rotation angles
   the :ref:`final difference images <final_difference_images>`, especially for exposures with few features or
   strong artifacts.
 
-* **The fix of the angle scan metric is not yet tested on a large dataset.** An
-  earlier version of the scan divided the reference and the input each by the
-  median of its whole frame. That does not put the two frames on the same flux
-  scale, so even at the correct alignment a scaled copy of the galaxy (~5-10 %)
-  stayed in the difference, and the scan could be pulled to a wrong angle (it
-  reaches the wrong alignment by rotating, since the FFT translation changes with
-  the trial angle when the bright structure is off the frame centre). In the big
-  test run (18 galaxies, 300 exposures with results from all three methods), the
-  FFT result of 19 exposures was more than 0.5 px (at the consistency check point)
-  from both ``OpticalFlow`` and ``PointSources``, which agreed with each other; in
-  all of them the FFT direct fit agreed with the other methods within 0.1 degrees,
-  and the scan moved the angle away by 0.2-0.9 degrees.
-
-  The scan now fits the flux scale of the input to the reference at every angle
-  (see :ref:`angle scan <angle_scan>`). On the case that was investigated
-  (NGC3596, pointing 2, dither 3) the scan angle moved from ~0.7 to ~0.2 degrees,
-  in agreement with the direct fit and the other methods, and the
-  :ref:`worked example <worked_example>` changed by less than 0.005 degrees, but
-  the big test run has not been repeated. Until then, compare the angle of the
-  scan with the direct fit in the log ("Direct FFT fit for ... succeeded
-  (rotation ... degrees)") and with the other methods. An error shared by both
-  directions is not always caught by the forward / reverse consistency check.
+* **Compare the scan angle with the direct fit.** The scan fits the flux scale of
+  the input to the reference at every angle (see :ref:`angle scan <angle_scan>`):
+  without it, a scaled copy of the galaxy stays in the difference even at the
+  correct alignment, and the scan can be pulled to an angle 0.2-0.9 degrees off
+  (it reaches the wrong alignment by rotating, since the FFT translation changes
+  with the trial angle when the bright structure is off the frame centre). Compare
+  the angle of the scan with the direct fit in the log ("Direct FFT fit for ...
+  succeeded (rotation ... degrees)") and with the other methods. An error shared by
+  both directions is not always caught by the forward / reverse consistency check.
 
 * **The reported angle error of the scan is too small.** It only covers the
   scatter of the scan points around the fit. The noise in the images is the same
@@ -73,22 +65,14 @@ Rotation angles
 Optical flow outlier rejection
 ------------------------------
 
-* **The OpticalFlow outlier threshold was relaxed, but not yet tested on a large
-  dataset.** The adaptive :ref:`outlier threshold <outliers>` is 3 robust sigmas of
-  the residuals, clipped to an upper limit. That limit used to be 0.5 px, tuned on
-  synthetic frames, where the TV-L1 residuals scatter by ~0.07 px. In the big test
-  run (~7000 fits, 18 galaxies) it set the threshold in ~95% of the fits and only
-  ~25% of the flow vectors were kept: the kept vectors have a core scatter of
-  ~0.35 px per axis, so 0.5 px cut at ~1.4 sigma (the residuals also have a real
-  tail of bad vectors, which the threshold should remove).
-
-  The upper limit is now 1.0 px (``residual_threshold_max``). On the
-  :ref:`worked example <worked_example>` ~80% of the vectors are kept, the
-  forward / reverse round trips improve (0.002-0.027 px instead of
-  0.011-0.052 px), the results move by 0.02-0.09 px and agree slightly better with
-  ``FFT`` and ``PointSources``, and the bootstrap errors grow by ~1.5x. An upper
-  limit of 1.5 px gave the same results within 0.02 px. The big test run has not
-  been repeated with the new limit.
+* **The OpticalFlow outlier threshold is a compromise.** The adaptive
+  :ref:`outlier threshold <outliers>` is 3 robust sigmas of the residuals, clipped
+  to an upper limit of 1.0 px (``residual_threshold_max``). On real MUSE frames the
+  kept flow vectors have a core scatter of ~0.35 px per axis, with a real tail of
+  bad vectors that the threshold should remove; on synthetic frames the TV-L1
+  residuals scatter by only ~0.07 px. A lower limit (e.g. 0.5 px) keeps only a
+  small fraction of the vectors on real data, a higher one lets more of the tail
+  in.
 
 .. _known_limitations_units:
 

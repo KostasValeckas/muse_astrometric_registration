@@ -64,7 +64,8 @@ repository root), so changes to the code are used by the commands right away.
 **The pipeline** (``AlignmentPipeline`` in ``pipeline.py``) is independent of the
 alignment method. For every pointing it:
 
-#. reads the dithers and reprojects them onto the WCS of the first dither, crops
+#. reads the dithers and reprojects them onto the WCS of the first dither,
+   rotated along the field of view (:ref:`common grid <common_grid>`), crops
    the common NaN edges, and reprojects the reference onto the same grid (with
    ``--scale-ref``, also converts its unit, see :ref:`reference flux scaling
    <scale_ref>`);

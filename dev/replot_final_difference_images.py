@@ -68,7 +68,9 @@ def find_run_manifest(output_dir):
     return {}
 
 
-def prepare_pointing(files, reference_frame, reference_wcs, logger=None):
+def prepare_pointing(
+    files, reference_frame, reference_wcs, logger=None, rotate_grid=False
+):
     """
     Prepare the exposures of a pointing and the reference as the pipeline does
     for the science alignment (see ``AlignmentPipeline._run``), with the flux
@@ -86,6 +88,10 @@ def prepare_pointing(files, reference_frame, reference_wcs, logger=None):
     reference_wcs : astropy.wcs.WCS
         WCS of the reference.
 
+    rotate_grid : bool, optional
+        Common grid rotated along the field of view, as ``--rotate_grid`` of
+        the pipeline run. Default False.
+
     Returns
     -------
     exposures : list of np.2darray
@@ -96,6 +102,10 @@ def prepare_pointing(files, reference_frame, reference_wcs, logger=None):
 
     wcs : astropy.wcs.WCS
         WCS of the common frame (to convert the offsets of the table).
+
+    grid_angle : float
+        Rotation of the common frame against the first exposure (degrees), for
+        the north-up display.
     """
 
     from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
@@ -108,6 +118,7 @@ def prepare_pointing(files, reference_frame, reference_wcs, logger=None):
 
     arrays = []
     wcs_set = []
+    first_header = None
 
     for path in files:
         wcs = extract_image_wcs(path, logger=logger, wcs_extension=1)
@@ -118,9 +129,17 @@ def prepare_pointing(files, reference_frame, reference_wcs, logger=None):
 
         arrays.append(read[0])
         wcs_set.append(wcs)
+        if first_header is None:
+            first_header = read[1][0].header
 
-    arrays, wcs_set = reproject_dithers(
-        arrays, wcs_set, logger=logger, method="interpolation"
+    arrays, wcs_set, grid_angle = reproject_dithers(
+        arrays,
+        wcs_set,
+        logger=logger,
+        method="interpolation",
+        header=first_header,
+        return_angle=True,
+        rotate_grid=rotate_grid,
     )
 
     original_shape = arrays[0].shape
@@ -138,7 +157,7 @@ def prepare_pointing(files, reference_frame, reference_wcs, logger=None):
         edge_cut_value : reference.shape[1] - edge_cut_value,
     ]
 
-    return arrays, reference, wcs_set[0]
+    return arrays, reference, wcs_set[0], grid_angle
 
 
 if __name__ == "__main__":
@@ -211,6 +230,13 @@ if __name__ == "__main__":
         type=str,
         default=None,
         help="Directory to write to. Default: <output_dir>/final_difference_images_flux.",
+    )
+
+    parser.add_argument(
+        "--rotate_grid",
+        action="store_true",
+        help="Set if the pipeline run used --rotate_grid (same grid, north-up "
+        "plots). Default is False.",
     )
 
     args = parser.parse_args()
@@ -344,9 +370,14 @@ if __name__ == "__main__":
         # the others
         try:
             files = [os.path.join(input_dir, exposure[2]) for exposure in exposures]
-            arrays, reference, wcs = prepare_pointing(
-                files, reference_data, reference_wcs, logger=logger
+            arrays, reference, wcs, grid_angle = prepare_pointing(
+                files,
+                reference_data,
+                reference_wcs,
+                logger=logger,
+                rotate_grid=args.rotate_grid,
             )
+            plotter.display_rotation = grid_angle
 
             # same check as the pipeline before the alignment (first exposure
             # as reprojected with its WCS): the unit of the header, else the

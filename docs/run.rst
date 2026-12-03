@@ -38,7 +38,11 @@ Flags
       --fail_threshold FAIL_THRESHOLD
                             Round-trip distance (pixels) above which an alignment
                             fails; in between it is written but marked SUBOPTIMAL.
-                            Default is 1.0.
+                            Also the tolerance of the OpticalFlow control-shift
+                            check. Default is 1.0.
+      --rotate_grid         Align on the grid of the first exposure rotated along the
+                            field of view (see the common grid section of the output
+                            page). Default: the grid as it is.
       --skip_rotation_estimation
                             Fix the rotation at zero, only the translation is fitted.
       --scan_for_angles     Estimate the rotation with the shared angle scan instead of
@@ -58,4 +62,5 @@ Flags
 See :ref:`alignment methods <methods>` (and how :ref:`bright stars <bright_star_filter>`
 are handled), :ref:`angle scan <angle_scan>`,
 :ref:`reference flux scaling <scale_ref>` and :ref:`dither alignment <dithers>`
-(consistency check, ``--distance_threshold``, ``--fail_threshold``).
+(consistency check, ``--distance_threshold``, ``--fail_threshold``). For
+``--rotate_grid``, see :ref:`common grid <common_grid>`.

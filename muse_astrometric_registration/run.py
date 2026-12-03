@@ -65,7 +65,18 @@ def main():
         default=1.0,
         help="Round-trip distance (pixels) above which an alignment fails. Between "
         "--distance_threshold and this, the result is written but marked as "
-        "SUBOPTIMAL (output table, QA plots, log). Default is 1.0.",
+        "SUBOPTIMAL (output table, QA plots, log). Also the tolerance of the "
+        "OpticalFlow control-shift check. Default is 1.0.",
+    )
+
+    parser.add_argument(
+        "--rotate_grid",
+        action="store_true",
+        help="If set, align each pointing on the grid of its first exposure rotated "
+        "along the field of view (angle from the DROT POSANG header keyword, or "
+        "measured from the footprint without it), so a rotated field loses only a "
+        "thin border to the NaN-edge crop. The QA plots are shown north up. "
+        "Default is False (the grid of the first exposure as it is).",
     )
 
     parser.add_argument(
@@ -209,6 +220,7 @@ def main():
             scale_ref=args.scale_ref,
             ref_filter=args.ref_filter,
             ref_unit=args.ref_unit,
+            rotate_grid=args.rotate_grid,
             )
 
             _run_pipeline(pipeline)
@@ -231,6 +243,7 @@ def main():
             scale_ref=args.scale_ref,
             ref_filter=args.ref_filter,
             ref_unit=args.ref_unit,
+            rotate_grid=args.rotate_grid,
         )
 
         _run_pipeline(pipeline)

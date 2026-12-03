@@ -203,6 +203,7 @@ def prepare_frames(
     ref_filter=None,
     ref_unit=None,
     logger=None,
+    rotate_grid=False,
 ):
     """
     Prepare the exposure and the reference as the pipeline does for the
@@ -232,13 +233,19 @@ def prepare_frames(
     ref_unit : str, optional
         Unit of the reference, used instead of its BUNIT (``--ref_unit``).
 
+    rotate_grid : bool, optional
+        Common grid rotated along the field of view, as ``--rotate_grid`` of
+        the pipeline. Default False.
+
     Returns
     -------
     dict
         "reference" and "exposure" (2D arrays of the same shape), "wcs" (WCS
         of the common frame, used for the sky offsets), "hdul" (of the
-        exposure, for the header entries of the output table) and
-        "flux_reference" (None without `ref_filter`).
+        exposure, for the header entries of the output table),
+        "flux_reference" (None without `ref_filter`) and "grid_angle" (rotation
+        of the common frame against the first exposure, degrees, for the
+        north-up display of the QA plot).
     """
 
     from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
@@ -251,6 +258,7 @@ def prepare_frames(
     arrays = []
     wcs_set = []
     hdul = None
+    first_header = None
 
     for k, path in enumerate(pointing_files):
         wcs = extract_image_wcs(path, logger=logger, wcs_extension=1)
@@ -261,12 +269,22 @@ def prepare_frames(
 
         arrays.append(read[0])
         wcs_set.append(wcs)
+        if k == 0:
+            first_header = read[1][0].header
         if k == index:
             hdul = read[1]
 
-    # same frame and shape for all exposures of the pointing
-    arrays, wcs_set = reproject_dithers(
-        arrays, wcs_set, logger=logger, method="interpolation"
+    # same frame and shape for all exposures of the pointing (as the pipeline:
+    # the grid of the first exposure, with `rotate_grid` rotated along the
+    # field of view)
+    arrays, wcs_set, grid_angle = reproject_dithers(
+        arrays,
+        wcs_set,
+        logger=logger,
+        method="interpolation",
+        header=first_header,
+        return_angle=True,
+        rotate_grid=rotate_grid,
     )
 
     original_shape = arrays[0].shape
@@ -339,6 +357,7 @@ def prepare_frames(
         wcs=wcs_set[0],
         hdul=hdul,
         flux_reference=flux_reference,
+        grid_angle=grid_angle,
     )
 
 
@@ -463,6 +482,11 @@ def refine_alignment(
     switcher = {"FFT": FFT, "OpticalFlow": OpticalFlow, "PointSources": PointSources}
 
     aligner = switcher[method_name](QA_path=QA_path, logger=logger)
+
+    # as in the pipeline: the control-shift check of OpticalFlow has the limit
+    # of the round trip
+    if hasattr(aligner, "control_tolerance"):
+        aligner.control_tolerance = FAIL_THRESHOLD
 
     tx, ty, rot = guess
 
@@ -744,6 +768,7 @@ def save_alignment(
     # 3) difference image of the saved result, as in the pipeline QA
     qa = NoAlignment(QA_path=manual_dir)
     qa.name = state["method"]
+    qa.display_rotation = prepared.get("grid_angle", 0.0)
     qa.plot_difference_image(
         prepared["reference"],
         prepared["exposure"],
@@ -1340,6 +1365,14 @@ def main():
     )
 
     parser.add_argument(
+        "--rotate_grid",
+        action="store_true",
+        help="If set, use the common grid rotated along the field of view, as "
+        "--rotate_grid of the pipeline (the interactive panels then show the "
+        "rotated grid, the saved QA plot is north up). Default is False.",
+    )
+
+    parser.add_argument(
         "--n_cores",
         type=int,
         default=None,
@@ -1464,6 +1497,7 @@ def main():
         ref_filter=ref_filter,
         ref_unit=args.ref_unit,
         logger=logger,
+        rotate_grid=args.rotate_grid,
     )
 
     # row of the exposure in the output table

@@ -43,7 +43,10 @@ Modules (in `muse_astrometric_registration/`):
   dither mode) with initial guesses read from their tables; merges the tables into
   `Hybrid_alignment_output_table.fits` and copies the final difference images.
 - `pipeline.py` - `AlignmentPipeline`: per pointing, reproject dithers onto the
-  WCS of dither 1, crop NaN edges, reproject the reference; dither alignment
+  WCS of dither 1 (with `--rotate_grid`, off by default: rotated along the
+  field of view, angle from DROT POSANG, `geometry.reproject_dithers` /
+  `field_aligned_grid`), crop NaN edges,
+  reproject the reference; dither alignment
   (`align_dithers` full / `align_dithers_targeted`); science alignment both ways
   (`_science_forward_reverse`); recovery by composition
   (`_recover_science_alignments`); QA report; output table, flux normalisation,
@@ -51,7 +54,9 @@ Modules (in `muse_astrometric_registration/`):
 - `methods.py` - `AligmentMethod` (abstract base: angle scan, QA helpers, QA
   buffering, error handling) and `NoAlignment`, `PointSources`, `FFT`,
   `OpticalFlow`. By far the largest file.
-- `geometry.py` - reprojection, 3x3 transform matrices
+- `geometry.py` - reprojection (5th-order NaN-safe spline,
+  `interpolate_nan_safe`, `RESAMPLING_ORDER`), rotated common grid,
+  `NorthUpDisplay`, 3x3 transform matrices
   (`transformation_matrix`, `compose_transformations`, `inverse_transformation`,
   `matrix_to_parameters`), pixel <-> sky conversions.
 - `flux.py` - `--scale-ref` (borrowed from pymusepipe, MIT): unit conversion,
@@ -132,6 +137,13 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
 - QA plots go to `self.QA_path`, with `{obs_name}_{self.name}` in the file name,
   saved with `_save_QA_figure` / `IO.save_QA_plot` as WebP (`IO.QA_EXTENSION`);
   never call `savefig` directly.
+- Errors: the mean of forward / reverse, errors half their difference; at least
+  the method's own errors for flagged results and for methods with
+  `errors_at_least_own` (PointSources: both directions fit the same sources).
+- QA plots are shown north up: pass frames through `self._display(shape).image`
+  and positions / vectors through `.points` / `.vectors` (`display_rotation` is
+  the grid angle, set by the pipeline). Plots made outside the aligner use
+  `NorthUpDisplay(shape, grid_angle)` directly.
 - In `run.py` / `hybrid_pipeline.py` / `manual_alignment.py`, the command line
   code is in `main()`, and the heavy imports come after the matplotlib backend is
   chosen (`--plot_headless`).
@@ -188,6 +200,21 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   hybrid prefers any good result over a sub-optimal one. Use the helpers
   (`_is_usable_alignment`, `DIRECT_STATUSES`, `SUBOPTIMAL_STATUSES`) instead of
   comparing with literal codes.
+- **FFT SNR ratio test** (`snr_ratio_min` 0.8, `snr_ratio_good` 0.9: accepted
+  between them but flagged sub-optimal; the search prefers a run reaching 0.9)
+  compares the main peak with the
+  *weaker* of the two self-matches (input control and reference control, per sigma); the input's
+  control peak alone still does the bias cancellation, the 0.05 px position check
+  and the shape comparison.
+- **Method-flagged results**: a method sets `self.suboptimal_reason` during run()
+  (reset by the run() wrapper) when its own result is weak (FFT ratio 0.8 - 0.9,
+  PointSources with 1 - 4 confirmed sources, which always uses the angle scan and
+  a translation-only fit). The pipeline reads it after every run and caps the
+  status at sub-optimal (science and dither links; errors at least the method's
+  own). New methods can use the same flag.
+- **OpticalFlow control-shift check** is a sanity gate with the tolerance of
+  `fail_threshold` (set by the pipeline / manual tool on `control_tolerance`), not
+  a precision requirement; precision is graded by the round trip only.
 - **Errors come from the round trip**: a pair measured in both directions is
   reported as the mean of forward and inverted reverse, errors = half their
   difference (`_mean_of_directions`); the methods' own errors are not reported.

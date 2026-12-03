@@ -23,6 +23,7 @@ from scipy.ndimage import shift, rotate, gaussian_filter
 import numpy.fft as fft
 from scipy.ndimage import maximum_filter
 from muse_astrometric_registration.geometry import (
+    NorthUpDisplay,
     reproject_image_to_target_wcs,
     make_window_wcs,
     matrix_to_parameters,
@@ -373,6 +374,7 @@ class AligmentMethod(ABC):
         # filled by _scan_difference_metric
         self._scan_translations = {}
         self._scan_frames = None
+        self._scan_ratio_used = {}
 
         # room (pixels) for the translation in the comparison window of the
         # current scan, see `_scan_shift_room`
@@ -393,6 +395,17 @@ class AligmentMethod(ABC):
         # alignment succeeds, see `_buffer_QA_during_run`
         self._QA_buffer = None
         self._QA_depth = 0
+
+        # set by a method during run() when its own result is weaker than
+        # usual (e.g. PointSources with only 1 - 4 matched sources): the reason
+        # as text, None otherwise. Reset before every (outermost) run; the
+        # pipeline marks such a result as sub-optimal.
+        self.suboptimal_reason = None
+
+        # rotation (degrees) of the grid the frames are aligned on (set by the
+        # pipeline, `geometry.field_aligned_grid`): the QA plots show the
+        # frames north up (`_display`)
+        self.display_rotation = 0.0
 
     # ------------------------------------------------------------------
     # QA plots of failed alignments
@@ -433,6 +446,7 @@ class AligmentMethod(ABC):
             outermost = getattr(self, "_QA_depth", 0) == 0
             if outermost:
                 self._QA_buffer = []
+                self.suboptimal_reason = None
                 start_time = time.perf_counter()
             self._QA_depth = getattr(self, "_QA_depth", 0) + 1
 
@@ -504,6 +518,11 @@ class AligmentMethod(ABC):
             return result
 
         return wrapper
+
+    def _display(self, shape):
+        """North-up display transform of the QA plots for frames of `shape`
+        (`geometry.NorthUpDisplay` with `display_rotation`)."""
+        return NorthUpDisplay(shape, getattr(self, "display_rotation", 0.0))
 
     def _save_QA_figure(self, filename, fig=None):
         """
@@ -735,6 +754,19 @@ class AligmentMethod(ABC):
         diff_prior = reference_frame - input_frame
         diff_post = reference_frame - aligned_frame
 
+        # shown north up (the grid may be rotated to the field)
+        display = self._display(np.shape(reference_frame))
+        reference_frame, input_frame, aligned_frame, diff_prior, diff_post = (
+            display.image(frame)
+            for frame in (
+                reference_frame,
+                input_frame,
+                aligned_frame,
+                diff_prior,
+                diff_post,
+            )
+        )
+
         _, axes = plt.subplots(2, 3, figsize=(18, 12))
 
         ref_vmin, ref_vmax = np.nanpercentile(
@@ -854,6 +886,13 @@ class AligmentMethod(ABC):
     # ------------------------------------------------------------------
 
     bright_star_handling = None
+
+    # If True, the pipeline uses the larger of the round-trip errors and the
+    # method's own errors for every result, not only for flagged (sub-optimal)
+    # ones. For methods whose two directions are not independent measurements
+    # (PointSources: both fit the same matched sources), so the round trip is
+    # close to 0 by construction and would understate the error.
+    errors_at_least_own = False
 
     def _handle_bright_stars(self, run, args, kwargs, obs_name):
         """
@@ -1092,34 +1131,54 @@ class AligmentMethod(ABC):
                     (frame - filtered + median, f"{label}: removed light (frame - smoothed)"),
                 )
 
+            # shown north up (the grid may be rotated to the field): images,
+            # star positions and the rectangle go through the same transform
+            display = self._display(frame.shape)
+
+            def shown_xy(x, y):
+                """Display position of the grid position (x, y)."""
+                return tuple(display.points([[x, y]])[0])
+
             for col, (image, title) in enumerate(panels):
                 ax = axes[row, col]
-                ax.imshow(stretch(image), origin="lower", cmap="gray", vmin=vmin, vmax=vmax)
+                ax.imshow(
+                    stretch(display.image(image)),
+                    origin="lower",
+                    cmap="gray",
+                    vmin=vmin,
+                    vmax=vmax,
+                )
                 ax.set_title(title)
                 ax.set_xlabel("X Pixel")
                 ax.set_ylabel("Y Pixel")
 
                 for k, source in enumerate(removed):
                     ax.add_patch(
-                        plt.Circle((source["x"], source["y"]), source["radius"],
+                        plt.Circle(shown_xy(source["x"], source["y"]), source["radius"],
                                    fill=False, color=colors[k % len(colors)], lw=1.2)
                     )
 
                 if rectangle is not None and rectangle[1] > rectangle[0]:
                     ry0, ry1, rx0, rx1 = rectangle
                     ax.add_patch(
-                        plt.Rectangle((rx0 - 0.5, ry0 - 0.5), rx1 - rx0, ry1 - ry0,
-                                      fill=False, color="lime", lw=1.5,
-                                      ls="-" if crop is not None else "--")
+                        plt.Polygon(
+                            display.polygon(rx0 - 0.5, ry0 - 0.5, rx1 - 0.5, ry1 - 0.5),
+                            closed=True,
+                            fill=False,
+                            color="lime",
+                            lw=1.5,
+                            ls="-" if crop is not None else "--",
+                        )
                     )
 
             for k, source in enumerate(removed):
+                x_label, y_label = shown_xy(source["x"], source["y"])
                 axes[row, 0].annotate(
-                    str(k + 1), (source["x"] + source["radius"], source["y"]),
+                    str(k + 1), (x_label + source["radius"], y_label),
                     color=colors[k % len(colors)], fontsize=11,
                 )
             for source in kept:
-                axes[row, 0].plot(source["x"], source["y"], "x", color="yellow", ms=10, mew=2)
+                axes[row, 0].plot(*shown_xy(source["x"], source["y"]), "x", color="yellow", ms=10, mew=2)
 
             # radial profiles of the removed stars. Data: the median of the
             # pixels in 1 px radius bins (markers) with their 16 - 84 % range
@@ -1271,6 +1330,12 @@ class AligmentMethod(ABC):
         input_frame = input_frame / np.nanmax(input_frame)
 
         diff_prior = reference_frame - input_frame
+
+        # shown north up (the grid may be rotated to the field)
+        display = self._display(reference_frame.shape)
+        reference_frame, input_frame, diff_prior = (
+            display.image(frame) for frame in (reference_frame, input_frame, diff_prior)
+        )
 
         _, axes = plt.subplots(2, 3, figsize=(18, 12))
 
@@ -2159,14 +2224,21 @@ class AligmentMethod(ABC):
         reference,
         label,
         width=0.003,
+        display=None,
     ):
         """Arrows of `vectors` at `src[sub]`, `magnification` times longer,
         coloured by their (true) length, with a colour bar and an arrow key.
+        With `display` (`geometry.NorthUpDisplay`), positions and vectors on
+        the grid are shown north up.
 
         The arrows are drawn over grey frames, so only the bright part of
         viridis is used (teal to yellow, the dark purple / blue end disappears
         on grey) and every arrow gets a thin black outline."""
         lengths = np.linalg.norm(vectors[sub], axis=1)
+
+        if display is not None:
+            src = display.points(src)
+            vectors = display.vectors(vectors)
 
         q = ax.quiver(
             src[sub, 0],
@@ -3103,6 +3175,9 @@ class PointSources(AligmentMethod):
     # bright stars are smoothed away in every alignment, see `AligmentMethod._handle_bright_stars`
     bright_star_handling = "smooth"
 
+    # forward and reverse fit the same sources, see `AligmentMethod.errors_at_least_own`
+    errors_at_least_own = True
+
     def __init__(
         self,
         logger=None,
@@ -3120,6 +3195,9 @@ class PointSources(AligmentMethod):
         outlier_threshold_min=0.1,
         robust_f_scale=0.5,
         min_sources=5,
+        few_sources_min=1,
+        fallback_max_shift=10.0,
+        fallback_max_sources=10,
         max_iterations=5,
         QA_path=None,
     ):
@@ -3181,6 +3259,33 @@ class PointSources(AligmentMethod):
             number of astroalign matches before the looser matching settings
             are tried.
 
+        few_sources_min : int
+            If no matching attempt reaches `min_sources`, an attempt with at
+            least this many matches (default 1) is still used, if re-matching
+            all detected sources with the astroalign transform confirms them
+            (a spurious triangle re-matches no sources). Then the rotation is
+            not estimated at all (fixed at 0, whatever the run settings), the
+            fit is translation only, at least `few_sources_min` sources must
+            remain, and the result is flagged as sub-optimal
+            (`suboptimal_reason`). With
+            fewer than 3 sources the scatter cannot be estimated: the
+            translation errors are at least `outlier_threshold` /
+            `outlier_sigma` (0.5 px by default, the scatter the outlier
+            threshold allows). astroalign needs a matched triangle (3 sources
+            in both frames), so it is only used for 3 or more confirmed
+            matches; below that, the simple matching fallback is used (see
+            `_simple_matches`).
+
+        fallback_max_shift : float
+            Simple matching fallback (fewer than 3 astroalign matches): the
+            largest offset (pixels) between an input and a reference source
+            searched for, around the initial guess of the translation (or 0).
+            Default 10 (the frames are already reprojected with their WCS).
+
+        fallback_max_sources : int
+            Simple matching fallback: only the brightest this many sources of
+            each frame are used (default 10).
+
 
         Why these values
         ----------------
@@ -3210,6 +3315,14 @@ class PointSources(AligmentMethod):
         self.min_sources = int(min_sources)
         if self.min_sources < 3:
             raise ValueError("min_sources must be >= 3 (3 parameters are fitted)")
+        self.few_sources_min = int(few_sources_min)
+        if not 1 <= self.few_sources_min <= self.min_sources:
+            raise ValueError("few_sources_min must be between 1 and min_sources")
+        self.fallback_max_shift = float(fallback_max_shift)
+        self.fallback_max_sources = int(fallback_max_sources)
+        # sources needed in the current run: min_sources, or few_sources_min
+        # with only a few confirmed matches (set in run())
+        self._required_sources = self.min_sources
         self.max_iterations = max_iterations
 
         super().__init__("PointSources", "0.0.0", logger=logger, QA_path=QA_path)
@@ -3374,7 +3487,8 @@ class PointSources(AligmentMethod):
         dof = 2 * n - n_parameters
 
         chi2 = np.sum(result.fun**2)
-        sigma2 = chi2 / dof
+        # one source: no degrees of freedom, no scatter estimate (NaN errors)
+        sigma2 = chi2 / dof if dof > 0 else np.nan
 
         # Parameter covariance
         covariance = sigma2 * np.linalg.inv(result.jac.T @ result.jac)
@@ -3493,7 +3607,7 @@ class PointSources(AligmentMethod):
         rotated_all = self._rotate_points(source, centre, theta)
 
         for iteration in range(self.max_iterations):
-            if good_mask.sum() < self.min_sources:
+            if good_mask.sum() < self._required_sources:
                 return None
 
             # robust first fit, so mismatches do not set the first threshold
@@ -3522,7 +3636,7 @@ class PointSources(AligmentMethod):
         source_fit = source[good_mask]
         target_fit = target[good_mask]
 
-        if len(source_fit) < self.min_sources:
+        if len(source_fit) < self._required_sources:
             return None
 
         rotated_source = self._rotate_points(source_fit, centre, theta)
@@ -3621,13 +3735,18 @@ class PointSources(AligmentMethod):
 
         bad_mask = ~good_mask
 
+        # all panels north up (the grid may be rotated, see geometry.NorthUpDisplay)
+        display = self._display(np.shape(reference_frame)[:2])
+        shown_source = display.points(source_list)
+        shown_target = display.points(target_list)
+
         fig, axes = plt.subplots(2, 3, figsize=(22, 14))
         ax_ref, ax_in, ax_disp = axes[0]
         ax_res, ax_scatter, ax_hist = axes[1]
 
         def _show(ax, frame, title, alpha=1.0):
             """Show `frame` on `ax` with percentile display limits."""
-            data = np.ma.filled(np.ma.asarray(frame, dtype=float), np.nan)
+            data = display.image(np.ma.filled(np.ma.asarray(frame, dtype=float), np.nan))
             finite = data[np.isfinite(data)]
             vmin, vmax = np.percentile(finite, [5, 99]) if len(finite) else (0.0, 1.0)
             ax.imshow(
@@ -3682,10 +3801,10 @@ class PointSources(AligmentMethod):
 
         # ---- 1, 2) frames with the matched sources ------------------------
         _show(ax_ref, reference_frame, "Reference frame, matched sources")
-        _mark(ax_ref, target_list)
+        _mark(ax_ref, shown_target)
 
         _show(ax_in, input_frame, "Input frame, matched sources")
-        _mark(ax_in, source_list)
+        _mark(ax_in, shown_source)
 
         # few, sparse arrows: the longest ones about 12% of the frame size,
         # drawn thicker than the dense flow fields, with a dot at their base
@@ -3710,14 +3829,16 @@ class PointSources(AligmentMethod):
             reference,
             "|displacement| [px]",
             width=0.006,
+            display=display,
         )
-        ax_disp.scatter(target_list[:, 0], target_list[:, 1], s=8, color="white")
+        ax_disp.scatter(shown_target[:, 0], shown_target[:, 1], s=8, color="white")
         if fitted and bad_mask.any():
+            shown_displacement = display.vectors(displacement[bad_mask])
             ax_disp.quiver(
-                target_list[bad_mask, 0],
-                target_list[bad_mask, 1],
-                displacement[bad_mask, 0] * magnification,
-                displacement[bad_mask, 1] * magnification,
+                shown_target[bad_mask, 0],
+                shown_target[bad_mask, 1],
+                shown_displacement[:, 0] * magnification,
+                shown_displacement[:, 1] * magnification,
                 color="red",
                 angles="xy",
                 scale_units="xy",
@@ -3764,8 +3885,9 @@ class PointSources(AligmentMethod):
                 res_ref,
                 "|residual| [px]",
                 width=0.006,
+                display=display,
             )
-            ax_res.scatter(target_list[:, 0], target_list[:, 1], s=8, color="white")
+            ax_res.scatter(shown_target[:, 0], shown_target[:, 1], s=8, color="white")
             if bad_mask.any():
                 # direction only: clip the drawn length to 2x the longest arrow
                 clip = 2 * 1.5 * spacing
@@ -3774,10 +3896,10 @@ class PointSources(AligmentMethod):
                 scale = np.where(
                     drawn_len > clip, clip / np.maximum(drawn_len, 1e-12), 1.0
                 )
-                drawn = drawn * scale[:, None]
+                drawn = display.vectors(drawn * scale[:, None])
                 ax_res.quiver(
-                    target_list[bad_mask, 0],
-                    target_list[bad_mask, 1],
+                    shown_target[bad_mask, 0],
+                    shown_target[bad_mask, 1],
                     drawn[:, 0],
                     drawn[:, 1],
                     color="red",
@@ -3794,14 +3916,16 @@ class PointSources(AligmentMethod):
             )
 
             # ---- 5) residual vectors ---------------------------------------
+            # north up, like the frames (lengths do not change)
+            shown_residuals = display.vectors(residuals)
             limit = max(
                 1.3 * (threshold if threshold else 0.0),
                 1.1 * (np.max(good_lengths) if good_mask.any() else 1.0),
             )
 
             ax_scatter.scatter(
-                residuals[good_mask, 0],
-                residuals[good_mask, 1],
+                shown_residuals[good_mask, 0],
+                shown_residuals[good_mask, 1],
                 s=30,
                 color="cyan",
                 label=f"accepted ({int(good_mask.sum())})",
@@ -3811,8 +3935,8 @@ class PointSources(AligmentMethod):
                 off_scale = bad_mask & (lengths > 0.97 * limit)
                 if on_scale.any():
                     ax_scatter.scatter(
-                        residuals[on_scale, 0],
-                        residuals[on_scale, 1],
+                        shown_residuals[on_scale, 0],
+                        shown_residuals[on_scale, 1],
                         s=50,
                         marker="x",
                         color="red",
@@ -3820,7 +3944,7 @@ class PointSources(AligmentMethod):
                     )
                 if off_scale.any():
                     edge = (
-                        residuals[off_scale]
+                        shown_residuals[off_scale]
                         * (0.97 * limit / lengths[off_scale])[:, None]
                     )
                     ax_scatter.scatter(
@@ -3836,7 +3960,7 @@ class PointSources(AligmentMethod):
                         ),
                     )
                 for k in np.flatnonzero(bad_mask):
-                    xy = residuals[k] * min(1.0, 0.97 * limit / max(lengths[k], 1e-12))
+                    xy = shown_residuals[k] * min(1.0, 0.97 * limit / max(lengths[k], 1e-12))
                     ax_scatter.annotate(
                         str(k),
                         xy,
@@ -4060,12 +4184,19 @@ class PointSources(AligmentMethod):
         the re-matching of all detected sources with the astroalign transform
         if that gives more (see `_rematch_sources`).
 
-        The first attempt with at least `min_sources` matches is used. The
-        astroalign module settings and its random generator (seeded, as
-        astroalign is otherwise not deterministic) are always restored.
+        The first attempt with at least `min_sources` matches is used. If no
+        attempt reaches it, the attempt with the most re-matched sources is
+        used if it has at least max(3, `few_sources_min`) (the re-matching of
+        all detected sources confirms the astroalign transform; a spurious
+        triangle re-matches none). Fewer than 3 are not used: astroalign needs
+        a triangle, so a transform confirmed by only 1 - 2 sources is not
+        trusted (`run` then tries `_simple_matches`). The astroalign module settings and its
+        random generator (seeded, as astroalign is otherwise not
+        deterministic) are always restored.
 
-        Returns (source_list, target_list) (input / reference positions), or
-        None if no attempt gave enough matches.
+        Returns (source_list, target_list, few) (input / reference positions;
+        `few` True for a few-match result), or None if no attempt gave enough
+        matches.
         """
         attempts = [("configured settings", {})]
         attempts += [
@@ -4093,6 +4224,9 @@ class PointSources(AligmentMethod):
         ]
 
         self._last_match_description = None
+
+        # best attempt below min_sources, confirmed by the re-matching
+        best_few = None
 
         original_rng = aa._np.random.default_rng
         aa._np.random.default_rng = self._seeded_default_rng
@@ -4135,6 +4269,7 @@ class PointSources(AligmentMethod):
 
                 # astroalign only returns the sources of its matched triangles:
                 # re-match all detected sources with its transform
+                rematched = None
                 if self.rematch:
                     rematched = self._rematch_sources(
                         transform, input_frame, reference_frame
@@ -4149,12 +4284,33 @@ class PointSources(AligmentMethod):
                             f"only {len(source_list)} matches with "
                             f"{description}, need {self.min_sources}"
                         )
+                    # a few matches, confirmed by the re-matching (the
+                    # re-matched sources themselves are used)
+                    n_confirmed = 0 if rematched is None else len(rematched[0])
+                    if n_confirmed >= max(3, self.few_sources_min) and (
+                        best_few is None or n_confirmed > len(best_few[0])
+                    ):
+                        best_few = (
+                            rematched[0],
+                            rematched[1],
+                            f"{description} ({n_confirmed} confirmed by re-matching)",
+                        )
                     continue
 
                 # for the QA plot
                 self._last_match_description = description
 
-                return source_list, target_list
+                return source_list, target_list, False
+
+            if best_few is not None:
+                source_list, target_list, description = best_few
+                self._last_match_description = description
+                if self.logger:
+                    self.logger.warning(
+                        f"No attempt gave {self.min_sources} matches; using "
+                        f"{len(source_list)} confirmed matches ({description})."
+                    )
+                return source_list, target_list, True
 
         finally:
             aa._np.random.default_rng = original_rng
@@ -4163,6 +4319,131 @@ class PointSources(AligmentMethod):
             aa.PIXEL_TOL = self.PIXEL_TOL
 
         return None
+
+    def _simple_matches(self, input_frame, reference_frame, guess=(0.0, 0.0)):
+        """
+        Simple matching fallback for fewer than 3 astroalign matches ("hail
+        mary"): match the brightest sources of the two frames by a common
+        offset, without astroalign. Conservative on purpose, so it rather
+        fails than matches noise:
+
+        * only clear sources: the configured (strict) `detection_sigma` and
+          `min_area`, and only the brightest `fallback_max_sources` of each
+          frame;
+        * every input / reference pair whose offset is within
+          `fallback_max_shift` of `guess` is a candidate offset; the offset
+          supported by the most candidates (within `outlier_threshold`) wins,
+          and it must be unique: any candidate offset farther away than
+          2 `match_radius` must have fewer supporters (so with one supporting
+          pair, there must be no other pair within `fallback_max_shift` at a
+          different offset);
+        * at the winning offset, unambiguous mutual nearest neighbours within
+          `outlier_threshold` are matched (no second source of either frame
+          within `match_radius`).
+
+        The rotation is not searched (it is fixed at 0 for few sources, the
+        frames are already reprojected with their WCS).
+
+        Returns (source_list, target_list) (input / reference positions), or
+        None.
+        """
+        try:
+            input_sources = self._detect_sources(
+                input_frame, self.detection_sigma, self.min_area
+            )[: self.fallback_max_sources]
+            reference_sources = self._detect_sources(
+                reference_frame, self.detection_sigma, self.min_area
+            )[: self.fallback_max_sources]
+        except Exception as e:
+            if self.logger:
+                self.logger.warning(f"Simple matching: source detection failed: {e}")
+            return None
+
+        if self.logger:
+            self.logger.info(
+                f"Simple matching: {len(input_sources)} input and "
+                f"{len(reference_sources)} reference sources (brightest "
+                f"{self.fallback_max_sources}, detection_sigma="
+                f"{self.detection_sigma}, min_area={self.min_area})."
+            )
+
+        if len(input_sources) == 0 or len(reference_sources) == 0:
+            return None
+
+        guess = np.asarray(guess, dtype=float)
+
+        # candidate offsets (reference - input) of all pairs near the guess
+        offsets = reference_sources[None, :, :] - input_sources[:, None, :]
+        offsets = offsets.reshape(-1, 2)
+        offsets = offsets[
+            np.linalg.norm(offsets - guess, axis=1) <= self.fallback_max_shift
+        ]
+        if len(offsets) == 0:
+            if self.logger:
+                self.logger.warning(
+                    f"Simple matching: no source pair within "
+                    f"{self.fallback_max_shift} px of the expected offset "
+                    f"({guess[0]:.2f}, {guess[1]:.2f}) px."
+                )
+            return None
+
+        tolerance = self.outlier_threshold
+        distances = np.linalg.norm(offsets[:, None, :] - offsets[None, :, :], axis=2)
+        support = (distances <= tolerance).sum(axis=1)
+
+        best = int(np.argmax(support))
+        rivals = distances[best] > 2 * self.match_radius
+        if rivals.any() and support[rivals].max() >= support[best]:
+            if self.logger:
+                self.logger.warning(
+                    f"Simple matching: ambiguous, the best offset "
+                    f"({offsets[best, 0]:.2f}, {offsets[best, 1]:.2f}) px is "
+                    f"supported by {support[best]} pair(s), another offset by "
+                    f"{support[rivals].max()}."
+                )
+            return None
+
+        shift = offsets[distances[best] <= tolerance].mean(axis=0)
+
+        # unambiguous mutual nearest neighbours at that offset
+        projected = input_sources + shift
+        n_input, n_reference = len(projected), len(reference_sources)
+        pair_distance = np.linalg.norm(
+            projected[:, None, :] - reference_sources[None, :, :], axis=2
+        )
+        source_list, target_list = [], []
+        for i in range(n_input):
+            j = int(np.argmin(pair_distance[i]))
+            if pair_distance[i, j] > tolerance:
+                continue
+            if int(np.argmin(pair_distance[:, j])) != i:
+                continue
+            others_reference = np.delete(pair_distance[i], j)
+            others_input = np.delete(pair_distance[:, j], i)
+            if (others_reference <= self.match_radius).any() or (
+                others_input <= self.match_radius
+            ).any():
+                continue
+            source_list.append(input_sources[i])
+            target_list.append(reference_sources[j])
+
+        if len(source_list) < self.few_sources_min:
+            if self.logger:
+                self.logger.warning(
+                    f"Simple matching: {len(source_list)} unambiguous match(es) at "
+                    f"the offset ({shift[0]:.2f}, {shift[1]:.2f}) px, need "
+                    f"{self.few_sources_min}."
+                )
+            return None
+
+        if self.logger:
+            self.logger.info(
+                f"Simple matching: {len(source_list)} source(s) matched at the "
+                f"offset ({shift[0]:.2f}, {shift[1]:.2f}) px (supported by "
+                f"{support[best]} pair(s), within {tolerance} px)."
+            )
+
+        return np.array(source_list, dtype=float), np.array(target_list, dtype=float)
 
     def run(
         self,
@@ -4197,7 +4478,12 @@ class PointSources(AligmentMethod):
         errors, are plain least squares on the accepted sources.
 
         The alignment fails if fewer than `min_sources` (default 5) sources
-        are accepted in the end (or matched by astroalign at all).
+        are accepted in the end (or matched by astroalign at all). With only
+        3 - `min_sources` - 1 confirmed astroalign matches, or the sources of
+        the simple matching fallback (`_simple_matches`, used when astroalign
+        confirms fewer than 3), the rotation is not estimated (fixed at 0), the
+        translation is fitted to the sources only, and the result is flagged
+        as sub-optimal (`suboptimal_reason`), see `few_sources_min`.
 
         Parameters
         ----------
@@ -4300,13 +4586,37 @@ class PointSources(AligmentMethod):
         # Find matching sources using astroalign
         # ------------------------------------------------------------------\
 
+        self._required_sources = self.min_sources
         matches = self._find_matches(input_frame, reference_frame)
+        simple_fallback = False
+
+        if matches is None:
+            # fewer than 3 astroalign matches: simple matching fallback
+            if self.logger:
+                self.logger.warning(
+                    f"astroalign found fewer than {max(3, self.few_sources_min)} "
+                    f"confirmed matching sources, trying the simple matching "
+                    f"fallback."
+                )
+            guess = initial_guess_translation
+            if guess is None or any(
+                g is None or not np.isfinite(g) for g in guess
+            ):
+                guess = (0.0, 0.0)
+            simple = self._simple_matches(input_frame, reference_frame, guess=guess)
+            if simple is not None:
+                matches = (simple[0], simple[1], True)
+                simple_fallback = True
+                self._last_match_description = (
+                    f"simple matching fallback, {len(simple[0])} source(s)"
+                )
 
         if matches is None:
             if self.logger:
                 self.logger.error(
-                    f"astroalign failed to find at least {self.min_sources} "
-                    f"matching sources."
+                    f"Neither astroalign ({max(3, self.few_sources_min)} confirmed "
+                    f"matches) nor the simple matching fallback "
+                    f"({self.few_sources_min}) found matching sources."
                 )
 
             self.plot_failed_aligment(
@@ -4318,7 +4628,28 @@ class PointSources(AligmentMethod):
 
             return self.FAILED_RETURN
 
-        source_list, target_list = matches
+        source_list, target_list, few_sources = matches
+
+        if few_sources:
+            # few sources: no rotation estimation (fixed at 0, the frames are
+            # reprojected with their WCS), translation only from the sources,
+            # and a sub-optimal result
+            self._required_sources = self.few_sources_min
+            skip_rotation_estimation = True
+            scan_for_angles = False
+            self.suboptimal_reason = (
+                f"PointSources with only {len(source_list)} matched sources "
+                f"(fewer than {self.min_sources}"
+                + (", simple matching fallback" if simple_fallback else "")
+                + "): no rotation estimated, translation fitted to the sources "
+                "only"
+            )
+            if self.logger:
+                self.logger.warning(
+                    f"{obs_name}: only {len(source_list)} matched sources, no "
+                    f"rotation estimated (fixed at 0) and translation only from the "
+                    f"sources; the result is marked sub-optimal."
+                )
 
         if self.logger:
             self.logger.info(
@@ -4496,11 +4827,11 @@ class PointSources(AligmentMethod):
             target_fit = target_list[good_mask]
 
             # Make sure we still have enough sources.
-            if len(source_fit) < self.min_sources:
+            if len(source_fit) < self._required_sources:
                 if self.logger:
                     self.logger.error(
                         f"Only {len(source_fit)} matched sources remain after "
-                        f"outlier rejection, need {self.min_sources}."
+                        f"outlier rejection, need {self._required_sources}."
                     )
 
                 self.plot_failed_aligment(
@@ -4644,11 +4975,11 @@ class PointSources(AligmentMethod):
         source_fit = source_list[good_mask]
         target_fit = target_list[good_mask]
 
-        if len(source_fit) < self.min_sources:
+        if len(source_fit) < self._required_sources:
             if self.logger:
                 self.logger.error(
                     f"Only {len(source_fit)} accepted sources remain for the final "
-                    f"alignment, need {self.min_sources}. Setting alignment as failed."
+                    f"alignment, need {self._required_sources}. Setting alignment as failed."
                 )
 
             self.plot_failed_aligment(
@@ -4702,6 +5033,19 @@ class PointSources(AligmentMethod):
 
         tx, ty = offset
         tx_err, ty_err = offset_err
+
+        if few_sources and len(source_fit) < 3:
+            # no usable scatter from 1 - 2 sources: at least the scatter the
+            # outlier threshold allows (threshold = outlier_sigma x sigma)
+            floor = self.outlier_threshold / self.outlier_sigma
+            tx_err, ty_err = (
+                float(np.nanmax([e, floor])) for e in (tx_err, ty_err)
+            )
+            if self.logger:
+                self.logger.info(
+                    f"{obs_name}: {len(source_fit)} source(s) in the final fit, "
+                    f"translation errors at least {floor:.2f} px."
+                )
 
         # ------------------------------------------------------------------
         # Calculate final residuals for ALL original sources
@@ -4793,7 +5137,8 @@ class FFT(AligmentMethod):
     filter scales (sigmas), and the translation is measured by phase correlation,
     with a known control offset as a self-check. A translation is accepted when
     several consecutive sigmas agree, the control offset is recovered within
-    `control_tol`, and the peak is similar in SNR and shape to the control peak.
+    `control_tol`, and the peak is similar in shape to the control peak and in
+    SNR to the weaker of the two self-matches (input and reference).
     The rotation comes from the direct estimator (`estimate_rotation_fixed_scale`)
     or from the angle scan.
     """
@@ -4821,7 +5166,8 @@ class FFT(AligmentMethod):
         fit_passes=2,
         fit_min_points=10,
         translation_guess_tol=1.0,
-        snr_ratio_min=0.9,
+        snr_ratio_min=0.8,
+        snr_ratio_good=0.9,
         peak_shape_tol=0.5,
         plot_scan_progression=False,
         scan_blur_sigma=1.0,
@@ -4873,7 +5219,19 @@ class FFT(AligmentMethod):
 
         snr_ratio_min : float
             A translation peak is only accepted if its SNR is at least this
-            fraction of the control peak SNR (default 0.9).
+            fraction of the SNR of the weaker of the two self-matches (the
+            control peak of the input and the same control on the reference,
+            per sigma), so the test is the same in both directions (default
+            0.8).
+
+        snr_ratio_good : float
+            A translation that needed a ratio below this (between
+            `snr_ratio_min` and this, default 0.9) is accepted, but the
+            alignment is flagged as sub-optimal (`suboptimal_reason`): in the
+            direct path if the final estimate did, with the angle scan if most
+            fine scan estimates did (the trend comes from them). The
+            translation search prefers a run of sigmas that reaches this ratio
+            and only falls back to a weaker run if there is none.
 
         peak_shape_tol : float
             A translation peak is only accepted if the widths of its fitted
@@ -4931,6 +5289,9 @@ class FFT(AligmentMethod):
 
         self.translation_guess_tol = translation_guess_tol
         self.snr_ratio_min = snr_ratio_min
+        self.snr_ratio_good = snr_ratio_good
+        if not snr_ratio_good >= snr_ratio_min:
+            raise ValueError("snr_ratio_good must be at least snr_ratio_min")
         self.peak_shape_tol = peak_shape_tol
         self.direct_fit_before_scan = direct_fit_before_scan
         self.rotation_guess_tol = rotation_guess_tol
@@ -5749,7 +6110,7 @@ class FFT(AligmentMethod):
             )
 
         lines.append(
-            f"SNR ratio main/control = {snr_ratio:.2f} "
+            f"SNR ratio main / weaker control = {snr_ratio:.2f} "
             f"(min {snr_ratio_min:.2f}): {'PASS' if snr_ok else 'FAIL'}"
         )
         lines.append(
@@ -5869,7 +6230,8 @@ class FFT(AligmentMethod):
         window_tol=0.02,
         initial_guess=None,
         guess_tol=1.0,
-        snr_ratio_min=0.9,
+        snr_ratio_min=0.8,
+        snr_ratio_good=None,
         shape_tol=0.5,
         obs_name=None,
         save_QA=False,
@@ -5921,16 +6283,30 @@ class FFT(AligmentMethod):
                           search_halfwidth. The control peak is searched in the same
                           half-width around its known position. A sigma whose main peak
                           ends up outside the localized region is rejected.
-        snr_ratio_min   : a sigma is only accepted if snr_main >= snr_ratio_min * snr_ctrl
-                          (default 0.9).
+        snr_ratio_min   : a sigma is only accepted if snr_main >= snr_ratio_min times
+                          the weaker of the two self-matches, min(snr_ctrl,
+                          snr_ctrl_ref) (default 0.8). snr_ctrl is the SNR of the
+                          control peak of `image`, snr_ctrl_ref that of the same
+                          control on `reference`: a real match is limited by the
+                          worse of the two frames, so the test is the same in
+                          both directions.
         shape_tol       : an elliptical gaussian is fitted to the main and the control
                           peak (see `fit_peak_shape`). A sigma is only accepted if the
                           widths of the main peak along its principal directions differ
                           from the control by at most this fraction, i.e. ratio in
                           [1 / (1 + shape_tol), 1 + shape_tol] (default 0.5, see
                           `_peak_shape_deviation`). A failed fit rejects the sigma.
+        snr_ratio_good  : if given, a run of agreeing sigmas whose lowest SNR ratio is
+                          below this is only kept as a fallback, and the search
+                          goes on for a run that reaches it (the first such run
+                          is used; without one, the first weaker run). None
+                          (default): the first agreeing run is used.
+        snr_ratio_used  : in the result, the lowest SNR ratio of the accepted sigmas
+                          the shift comes from (NaN without a translation), see
+                          `FFT.snr_ratio_good`.
         table columns   : sigma, tx, ty, ctrl_x, ctrl_y, eps_x, eps_y, snr_main, snr_ctrl,
-                          ok, win_delta, snr_ratio, shape_deviation (only the sigmas
+                          ok, win_delta, snr_ratio (main / weaker control),
+                          shape_deviation, snr_ctrl_ref (only the sigmas
                           processed before stopping).
                           tx, ty, ctrl_x, ctrl_y are raw correlation lags (including the
                           control offset); eps_x, eps_y are the sign-flipped residuals.
@@ -5988,6 +6364,8 @@ class FFT(AligmentMethod):
 
         rows = []
         group = None
+        # first agreeing run below snr_ratio_good, used if no better one comes
+        weak_group = None
 
         # per sigma: the acceptance criteria it failed (empty if accepted), for
         # the log when no translation is found
@@ -6017,6 +6395,22 @@ class FFT(AligmentMethod):
             )
             tc, ok_c = self.refine_peak(Xc, t0c, pk_c * Xc.size)
             tc = np.asarray(tc, float)
+
+            # self-match of the reference (same window and known shift). The
+            # yardstick of the ratio test is the weaker of the two
+            # self-matches: a real match is limited by the worse of the two
+            # frames (e.g. the blurrier one), so the test does not depend on
+            # which frame is the input
+            U_ref = np.pad(Dref * win, pad)
+            A_ref = ndi_shift(U_ref, (cy, cx), order=3, mode="constant", cval=0.0)
+            _, snr_c_ref, _ = self.integer_peak(
+                self.cross_spectrum(A_ref, U_ref, gamma), (cx, cy), hw
+            )
+            snr_yardstick = (
+                min(snr_c, snr_c_ref)
+                if np.isfinite(snr_c_ref) and snr_c_ref > 0
+                else snr_c
+            )
 
             # main: A vs reference.  Image content at p <-> reference content at p - eps,
             # so the reference window is the image window displaced by -eps.
@@ -6061,8 +6455,9 @@ class FFT(AligmentMethod):
                 np.all(np.abs(e_hist[-1] - g_vec) <= hw)
             )
 
-            # the main peak must be (almost) as significant as the control peak
-            snr_ratio = float(snr_m / snr_c) if snr_c > 0 else np.nan
+            # the main peak must be (almost) as significant as the weaker of the
+            # two self-matches
+            snr_ratio = float(snr_m / snr_yardstick) if snr_yardstick > 0 else np.nan
 
             # and have (almost) the same shape: elliptical gaussian fits to both,
             # on the correlation maps of the last window iteration
@@ -6087,7 +6482,7 @@ class FFT(AligmentMethod):
                     bool(win_delta <= window_tol),
                 ),
                 (
-                    f"snr_main / snr_ctrl < {snr_ratio_min:g}",
+                    f"snr_main / weaker snr_ctrl < {snr_ratio_min:g}",
                     bool(snr_ratio >= snr_ratio_min),
                 ),
                 (f"peak shape deviation > {shape_tol:g}", bool(shape_dev <= shape_tol)),
@@ -6107,6 +6502,7 @@ class FFT(AligmentMethod):
                     win_delta,
                     snr_ratio,
                     shape_dev,
+                    snr_c_ref,
                 )
             )
 
@@ -6117,8 +6513,16 @@ class FFT(AligmentMethod):
                 if np.all(window[:, 9] == 1):
                     spread = np.ptp(window[:, 5:7], axis=0)  # max - min per axis
                     if np.all(spread <= agree_tol):
-                        group = window
-                        break
+                        if snr_ratio_good is None or np.min(window[:, 11]) >= snr_ratio_good:
+                            group = window
+                            break
+                        # a weaker run: keep it, look on for one that reaches
+                        # snr_ratio_good
+                        if weak_group is None:
+                            weak_group = window
+
+        if group is None and weak_group is not None:
+            group = weak_group
 
         table = np.array(rows, float)
         raw = -(np.median(table[:, 1:3], axis=0) - c_vec)  # same sign as `shift`
@@ -6159,6 +6563,7 @@ class FFT(AligmentMethod):
                     fit=fit_c,
                 ),
                 snr_min=float(snr_min),
+                snr_ctrl_reference=float(snr_c_ref),
                 snr_ratio=float(snr_ratio),
                 snr_ratio_min=float(snr_ratio_min),
                 shape_deviation=float(shape_dev),
@@ -6184,6 +6589,9 @@ class FFT(AligmentMethod):
                 raw=tuple(raw),
                 n_used=n,
                 sigmas_used=tuple(group[:, 0]),
+                # the lowest SNR ratio (main / weaker self-match) of the
+                # accepted sigmas the shift comes from
+                snr_ratio_used=float(np.min(group[:, 11])),
                 localized=initial_guess is not None,
                 peak=peak,
             )
@@ -6197,6 +6605,7 @@ class FFT(AligmentMethod):
                 raw=tuple(raw),
                 n_used=0,
                 sigmas_used=(),
+                snr_ratio_used=np.nan,
                 localized=initial_guess is not None,
                 peak=peak,
             )
@@ -6471,6 +6880,7 @@ class FFT(AligmentMethod):
                 initial_guess=fft_guess,
                 guess_tol=self.translation_guess_tol,
                 snr_ratio_min=self.snr_ratio_min,
+                snr_ratio_good=self.snr_ratio_good,
                 shape_tol=self.peak_shape_tol,
                 obs_name=obs_name,
                 save_QA=save_QA,
@@ -6644,6 +7054,9 @@ class FFT(AligmentMethod):
 
                 tx, ty = result["shift"]
                 tx_err, ty_err = result["shift_err"]
+                self._scan_ratio_used[float(angle)] = result.get(
+                    "snr_ratio_used", np.nan
+                )
 
                 if self.logger:
                     self.logger.info(
@@ -6652,6 +7065,9 @@ class FFT(AligmentMethod):
                     )
 
                 return diff
+
+            # SNR ratio used by the translation of every scanned angle
+            self._scan_ratio_used = {}
 
             scan_result = self._scan_for_best_angle(
                 lambda angle: _evaluate_angle(angle, scan_sigmas),
@@ -6736,6 +7152,32 @@ class FFT(AligmentMethod):
             if scan_result.get("trend_translation") is not None:
                 trend_tx, trend_ty = scan_result["trend_translation"]
                 trend_tx_err, trend_ty_err = scan_result["trend_translation_err"]
+
+                # sub-optimal if most fine scan translations (the trend) needed
+                # an SNR ratio below snr_ratio_good
+                ratios = np.array(
+                    [
+                        self._scan_ratio_used.get(float(a), np.nan)
+                        for a in scan_result.get("fine_angles", ())
+                    ],
+                    dtype=float,
+                )
+                ratios = ratios[np.isfinite(ratios)]
+                self.suboptimal_reason = None
+                if ratios.size and np.mean(ratios < self.snr_ratio_good) > 0.5:
+                    self.suboptimal_reason = (
+                        f"FFT translation with a weak match: SNR ratio "
+                        f"{np.median(ratios):.2f} (median over the fine scan) of "
+                        f"the weaker self-match, below {self.snr_ratio_good:g}"
+                    )
+                    if self.logger:
+                        self.logger.warning(
+                            f"{obs_name}: {np.sum(ratios < self.snr_ratio_good)} of "
+                            f"{ratios.size} fine scan translations needed an SNR "
+                            f"ratio below {self.snr_ratio_good:g} (median "
+                            f"{np.median(ratios):.2f}); the result is marked "
+                            f"sub-optimal."
+                        )
 
                 if self.logger:
                     self.logger.info(
@@ -6908,6 +7350,22 @@ class FFT(AligmentMethod):
         tx, ty = result["shift"]
         tx_err, ty_err = result["shift_err"]
 
+        # sub-optimal if the final translation needed an SNR ratio below
+        # snr_ratio_good
+        ratio_used = result.get("snr_ratio_used", np.nan)
+        self.suboptimal_reason = None
+        if np.isfinite(ratio_used) and ratio_used < self.snr_ratio_good:
+            self.suboptimal_reason = (
+                f"FFT translation with a weak match: SNR ratio {ratio_used:.2f} "
+                f"of the weaker self-match, below {self.snr_ratio_good:g}"
+            )
+            if self.logger:
+                self.logger.warning(
+                    f"{obs_name}: the translation needed an SNR ratio of "
+                    f"{ratio_used:.2f} (below {self.snr_ratio_good:g}); the "
+                    f"result is marked sub-optimal."
+                )
+
         success = True
 
         self.plot_difference_image(
@@ -6961,7 +7419,7 @@ class OpticalFlow(AligmentMethod):
         normalise_flow_input=True,
         validate=True,
         control_offset=(1.7, -2.3),
-        control_tolerance=0.3,
+        control_tolerance=1.0,
         logger=None,
         QA_path=None,
     ):
@@ -6986,9 +7444,12 @@ class OpticalFlow(AligmentMethod):
             control-shift check (default (1.7, -2.3)).
 
         control_tolerance : float
-            Maximum error (px) of the recovered control shift (default 0.3).
-            A flow that does not respond to the image (e.g. frozen at zero)
-            fails by the full control shift, 2.9 px.
+            Maximum error (px) of the recovered control shift (default 1.0).
+            A sanity gate, not a precision requirement: a flow that does not
+            respond to the image (e.g. frozen at zero) fails by the full
+            control shift, 2.9 px; the precision is graded by the forward /
+            reverse round trip. The pipeline sets it to its `fail_threshold`,
+            so the two limits move together.
 
         num_per_dimension : int
             Number of flow vectors per axis that are sampled from the dense flow
@@ -7705,12 +8166,17 @@ class OpticalFlow(AligmentMethod):
         fig, axes = plt.subplots(2, 2, figsize=(15, 14))
         ax_flow, ax_model, ax_res, ax_scatter = axes.ravel()
 
-        vmin, vmax = np.nanpercentile(reference_frame, [5, 95])
+        # shown north up (the grid may be rotated to the field): the frame,
+        # the arrow positions and the vectors go through the same transform
+        display = self._display(np.shape(reference_frame))
+        shown_reference = display.image(reference_frame)
+
+        vmin, vmax = np.nanpercentile(shown_reference, [5, 95])
 
         def _background(ax):
             """Draw the reference frame as a faint background on `ax`."""
             ax.imshow(
-                reference_frame,
+                shown_reference,
                 cmap="gray",
                 origin="upper",
                 vmin=vmin,
@@ -7738,12 +8204,14 @@ class OpticalFlow(AligmentMethod):
             magnification,
             reference,
             "|flow| [px]",
+            display=display,
         )
 
         if inliers is not None and np.any(finite & ~inliers):
+            outlier_xy = display.points(src[finite & ~inliers])
             ax_flow.scatter(
-                src[finite & ~inliers, 0],
-                src[finite & ~inliers, 1],
+                outlier_xy[:, 0],
+                outlier_xy[:, 1],
                 s=4,
                 color="red",
                 label=f"outliers ({int(np.sum(finite & ~inliers))})",
@@ -7789,6 +8257,7 @@ class OpticalFlow(AligmentMethod):
                 magnification,
                 reference,
                 "|model flow| [px]",
+                display=display,
             )
             ax_model.set_title(
                 f"Fitted rigid model flow (reference -> input), arrows "
@@ -7811,11 +8280,13 @@ class OpticalFlow(AligmentMethod):
                 res_mag,
                 res_ref,
                 "|residual| [px]",
+                display=display,
             )
             if np.any(finite & ~inliers):
+                outlier_xy = display.points(src[finite & ~inliers])
                 ax_res.scatter(
-                    src[finite & ~inliers, 0],
-                    src[finite & ~inliers, 1],
+                    outlier_xy[:, 0],
+                    outlier_xy[:, 1],
                     s=4,
                     color="red",
                     label="outliers",
@@ -7827,10 +8298,11 @@ class OpticalFlow(AligmentMethod):
                 pad=22,
             )
 
-            # ---- 4) residual vectors --------------------------------------
+            # ---- 4) residual vectors (north up, as the frames) ------------
+            shown_residual = display.vectors(residual)
             ax_scatter.scatter(
-                residual[good, 0],
-                residual[good, 1],
+                shown_residual[good, 0],
+                shown_residual[good, 1],
                 s=3,
                 color="cyan",
                 alpha=0.5,
@@ -7839,8 +8311,8 @@ class OpticalFlow(AligmentMethod):
             outl = finite & ~inliers
             if outl.any():
                 ax_scatter.scatter(
-                    residual[outl, 0],
-                    residual[outl, 1],
+                    shown_residual[outl, 0],
+                    shown_residual[outl, 1],
                     s=3,
                     color="red",
                     alpha=0.5,

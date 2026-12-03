@@ -47,6 +47,7 @@ from muse_astrometric_registration.geometry import (
     sky_translation_to_detector_translation,
     reproject_dithers,
     remove_nan_edges_dithers,
+    NorthUpDisplay,
 )
 
 from astropy.table import Table
@@ -544,6 +545,7 @@ class AlignmentPipeline:
         scale_ref=False,
         ref_filter=DEFAULT_REFERENCE_FILTER,
         ref_unit=None,
+        rotate_grid=False,
     ):
         """
         Initialize the AlignmentPipeline.
@@ -561,7 +563,9 @@ class AlignmentPipeline:
                 `distance_threshold` and this (pixels) are sub-optimal: the
                 result is written with a warning (ALIGNMENT_QUALITY SUBOPTIMAL
                 in the output table, and on the QA plots); beyond this the
-                alignment is inconsistent and fails. Default is 1.0.
+                alignment is inconsistent and fails. Also the tolerance of the
+                control-shift check of OpticalFlow (`control_tolerance`).
+                Default is 1.0.
             write_inconsistent (bool): If a science alignment is still flagged
                 inconsistent (0.7) after recovery was attempted, write its direct
                 measurement to the output table (True) or write None values
@@ -599,6 +603,12 @@ class AlignmentPipeline:
             ref_unit (str): Unit of the reference (e.g. "uJy"), used instead of
                 its BUNIT, for references with a wrong BUNIT. Default None
                 (BUNIT).
+            rotate_grid (bool): If True, the common grid of a pointing is the
+                grid of the first dither rotated along the field of view (angle
+                from its DROT POSANG header keyword, or measured from the
+                footprint without one), so a rotated field loses only a thin
+                border to the NaN-edge crop; the QA plots are shown north up.
+                If False (default), the grid of the first dither as it is.
         """
 
         if dither_mode not in ("full", "targeted"):
@@ -645,6 +655,7 @@ class AlignmentPipeline:
         self.skip_rotation_estimation = skip_rotation_estimation
         self.scan_for_angles = scan_for_angles
         self.dither_mode = dither_mode
+        self.rotate_grid = rotate_grid
         self.scale_ref = scale_ref
         self.ref_filter = ref_filter
         self.ref_unit = ref_unit
@@ -673,6 +684,11 @@ class AlignmentPipeline:
         # None (failed)
         self.science_directions = {}
 
+        # rotation (degrees) of the common grid of the current pointing
+        # (`geometry.field_aligned_grid`); the QA plots show the frames north
+        # up (`geometry.NorthUpDisplay`)
+        self.grid_angle = 0.0
+
         # forward / reverse round-trip distance (pixels) of every science
         # result, per (pointing, dither); for a composed result the largest
         # round trip of the measurements it is built from
@@ -681,6 +697,13 @@ class AlignmentPipeline:
         # round-trip distance of every dither link, per pointing (n x n, NaN
         # where not measured in both directions)
         self.dither_roundtrips = {}
+
+        # results the method itself flagged as weaker than usual
+        # (`AligmentMethod.suboptimal_reason`, e.g. PointSources with only 1 - 4
+        # sources): the reason per science result (pointing, dither) and per
+        # dither alignment (pointing, a, b); such results are sub-optimal at best
+        self.science_suboptimal_reasons = {}
+        self._dither_method_flags = {}
 
         # difference image that corresponds to every reported science result,
         # per (pointing, dither): path, or None if no result is reported
@@ -939,7 +962,7 @@ class AlignmentPipeline:
             return STATUS_SUBOPTIMAL
         return STATUS_INCONSISTENT
 
-    def _combine_dither_pair(self, a, b, tables, shape, roundtrips):
+    def _combine_dither_pair(self, a, b, tables, shape, roundtrips, obs_name=None):
         """
         Check and combine the two measured directions of the dither pair
         a <-> b (entries [a, b] and [b, a] of `tables`, as given by
@@ -951,6 +974,14 @@ class AlignmentPipeline:
         [b, a] its exact inverse, and the errors of both are half the
         difference of the two directions (`_mean_of_directions`). The distance
         is stored in `roundtrips` (n x n).
+
+        If the method flagged either direction as weaker than usual
+        (`AligmentMethod.suboptimal_reason`, recorded per `obs_name`), the pair
+        is sub-optimal at best, and its errors are the larger of the round-trip
+        errors and the method's own errors (both directions of such a method
+        can come from the same few measurements, so their difference alone
+        would understate the error). The same errors are used for every pair of
+        a method with `errors_at_least_own` (PointSources).
 
         Returns the status.
         """
@@ -975,6 +1006,26 @@ class AlignmentPipeline:
         roundtrips[a, b] = roundtrips[b, a] = distance
         status = self._roundtrip_status(distance)
 
+        reasons = [
+            self._dither_method_flags.get((obs_name, first, second))
+            for first, second in ((a, b), (b, a))
+        ]
+        reason = next((r for r in reasons if r), None)
+        method_errors = np.nanmax(
+            [
+                [x_error_table[a, b], y_error_table[a, b], rotation_error_table[a, b]],
+                [x_error_table[b, a], y_error_table[b, a], rotation_error_table[b, a]],
+            ],
+            axis=0,
+        )
+
+        if reason is not None and status == STATUS_OK:
+            status = STATUS_SUBOPTIMAL
+            self.logger.warning(
+                f"Alignment between dither {a+1} and dither {b+1} is sub-optimal: "
+                f"{reason}."
+            )
+
         if status == STATUS_INCONSISTENT:
             self.logger.warning(
                 f"Alignment between dither {a+1} and dither {b+1} is inconsistent "
@@ -984,7 +1035,7 @@ class AlignmentPipeline:
             succes_table[a, b] = succes_table[b, a] = STATUS_INCONSISTENT
             return status
 
-        if status == STATUS_SUBOPTIMAL:
+        if status == STATUS_SUBOPTIMAL and reason is None:
             self.logger.warning(
                 f"Alignment between dither {a+1} and dither {b+1} is sub-optimal "
                 f"(round-trip displacement: {distance:.3f} px, between "
@@ -993,6 +1044,11 @@ class AlignmentPipeline:
 
         centre = _image_centre(shape)
         (tx, ty, rot), errors = _mean_of_directions(forward, reverse, centre)
+
+        if reason is not None or getattr(self.aligner, "errors_at_least_own", False):
+            errors = tuple(
+                float(np.nanmax([e, m])) for e, m in zip(errors, method_errors)
+            )
 
         x_table[a, b], y_table[a, b], rotation_table[a, b] = tx, ty, rot
         (
@@ -1136,9 +1192,13 @@ class AlignmentPipeline:
             if k >= n_dithers:
                 ax.axis("off")  # unused cell in the grid
                 continue
-            vmin, vmax = _display_limits(dither_set[k])
+            # north up (the grid may be rotated to the field)
+            shown = NorthUpDisplay(dither_set[k].shape, self.grid_angle).image(
+                dither_set[k]
+            )
+            vmin, vmax = _display_limits(shown)
             ax.imshow(
-                dither_set[k],
+                shown,
                 cmap="gray",
                 origin="lower",
                 interpolation="nearest",
@@ -1352,6 +1412,9 @@ class AlignmentPipeline:
         rotation_error_table[i, j] = rotation_error
 
         succes_table[i, j] = success
+        self._dither_method_flags[(obs_name, i, j)] = getattr(
+            method, "suboptimal_reason", None
+        )
 
         return succes_table[i, j] == 1
 
@@ -1465,7 +1528,9 @@ class AlignmentPipeline:
             obs_name, np.full((n_dithers, n_dithers), np.nan)
         )
 
-        status = self._combine_dither_pair(a, b, tables, shape, roundtrips)
+        status = self._combine_dither_pair(
+            a, b, tables, shape, roundtrips, obs_name=obs_name
+        )
 
         if status == STATUS_INCONSISTENT:
             return False
@@ -1718,7 +1783,9 @@ class AlignmentPipeline:
                 measured = (succes_table[a, b] == 1, succes_table[b, a] == 1)
 
                 if all(measured):
-                    self._combine_dither_pair(a, b, tables, shape, roundtrips)
+                    self._combine_dither_pair(
+                        a, b, tables, shape, roundtrips, obs_name=obs_name
+                    )
 
                 elif any(measured):
                     first, second = (a, b) if measured[0] else (b, a)
@@ -1921,7 +1988,10 @@ class AlignmentPipeline:
         for i in range(n_dithers):
             ax_img, ax = panel_axes(i)
 
-            image = dither_frame_arrays[i]
+            # north up (the grid may be rotated to the field)
+            image = NorthUpDisplay(dither_frame_arrays[i].shape, self.grid_angle).image(
+                dither_frame_arrays[i]
+            )
             vmin, vmax = _display_limits(image)
             ax_img.imshow(
                 image,
@@ -2018,7 +2088,9 @@ class AlignmentPipeline:
         ref_key = (
             pointing if pointing in reprojected_reference_frames else (pointing, 0)
         )
-        reference_frame_pointing = reprojected_reference_frames[ref_key]
+        reference_frame_pointing = NorthUpDisplay(
+            reprojected_reference_frames[ref_key].shape, self.grid_angle
+        ).image(reprojected_reference_frames[ref_key])
         v_med = np.nanmedian(reference_frame_pointing)
         v_std = np.nanstd(reference_frame_pointing)
 
@@ -2233,6 +2305,7 @@ class AlignmentPipeline:
             skip_rotation_estimation=self.skip_rotation_estimation,
             scan_for_angles=self.scan_for_angles,
         )
+        reason_forward = getattr(self.aligner, "suboptimal_reason", None)
 
         (
             (tx_rev, ty_rev),
@@ -2252,12 +2325,15 @@ class AlignmentPipeline:
             scan_for_angles=self.scan_for_angles,
         )
 
+        reason_reverse = getattr(self.aligner, "suboptimal_reason", None)
+
         fwd_ok = success == 1
         rev_ok = success_rev == 1
         shape = dither_frame.shape
         centre = _image_centre(shape)
 
         distance = np.nan
+        reason = None
 
         if fwd_ok and rev_ok:
             forward = (tx, ty, rotation_angle)
@@ -2266,12 +2342,48 @@ class AlignmentPipeline:
             status = self._roundtrip_status(distance)
             direction = "both"
 
+            # the methods' own errors (used if the method flagged its result)
+            method_errors = np.nanmax(
+                np.array(
+                    [
+                        [tx_error, ty_error, rotation_error],
+                        [tx_error_rev, ty_error_rev, rotation_error_rev],
+                    ],
+                    dtype=float,
+                ),
+                axis=0,
+            )
+
             # the mean of the two directions, errors from their difference
             (tx, ty, rotation_angle), (tx_error, ty_error, rotation_error) = (
                 _mean_of_directions(forward, reverse, centre)
             )
 
-            if status == STATUS_SUBOPTIMAL:
+            # a result the method flagged itself (e.g. PointSources with only
+            # 1 - 4 sources) is sub-optimal at best; both directions may come
+            # from the same few measurements, so the errors are at least the
+            # method's own (always for PointSources, `errors_at_least_own`)
+            reason = reason_forward or reason_reverse
+            if reason is not None or getattr(
+                self.aligner, "errors_at_least_own", False
+            ):
+                tx_error, ty_error, rotation_error = (
+                    float(np.nanmax([e, m]))
+                    for e, m in zip((tx_error, ty_error, rotation_error), method_errors)
+                )
+            if reason is not None:
+                if status == STATUS_OK:
+                    status = STATUS_SUBOPTIMAL
+                if status == STATUS_SUBOPTIMAL:
+                    self.logger.warning(
+                        f"Alignment for pointing {pointing}, dither {i+1} is "
+                        f"sub-optimal: {reason} (round-trip distance "
+                        f"{distance:.3f} px)."
+                    )
+
+            if status == STATUS_SUBOPTIMAL and reason is not None:
+                pass  # (logged above with the reason)
+            elif status == STATUS_SUBOPTIMAL:
                 self.logger.warning(
                     f"Alignment for pointing {pointing}, dither {i+1} is "
                     f"sub-optimal. Round-trip distance: {distance:.3f} px (between "
@@ -2323,6 +2435,9 @@ class AlignmentPipeline:
 
         self.science_directions[(pointing, i)] = direction
         self.science_roundtrips[(pointing, i)] = distance
+        self.science_suboptimal_reasons[(pointing, i)] = (
+            reason if status == STATUS_SUBOPTIMAL else None
+        )
 
         # the last two entries book-keep whether this was a composed alignment
         # and what it was composed from
@@ -2466,9 +2581,18 @@ class AlignmentPipeline:
             st[i] = (tx_c, ty_c, rot_c, *np.sqrt(var), status, True, via)
             self.science_roundtrips[(pointing, i)] = roundtrip
 
+            # the reason of a sub-optimal composition (a flagged anchor gives
+            # its reason; else the round trip of the worst measurement tells)
+            reason = None
+            if status == STATUS_COMPOSED_SUBOPTIMAL:
+                anchor_reason = self.science_suboptimal_reasons.get((pointing, k))
+                if anchor_reason:
+                    reason = f"composed from dither {k + 1}: {anchor_reason}"
+            self.science_suboptimal_reasons[(pointing, i)] = reason
+
             title = f"Composed Alignment from Dither {i+1} to reference through {via}"
             if status == STATUS_COMPOSED_SUBOPTIMAL:
-                title += self._suboptimal_note(roundtrip)
+                title += self._suboptimal_note(roundtrip, reason)
 
             self.aligner.plot_difference_image(
                 reprojected_reference_frames[pointing],
@@ -2502,8 +2626,13 @@ class AlignmentPipeline:
                 f"dither {i+1} is still not clean (status {st[i][6]})."
             )
 
-    def _suboptimal_note(self, roundtrip):
-        """Warning appended to the titles of the QA plots of a sub-optimal result."""
+    def _suboptimal_note(self, roundtrip, reason=None):
+        """
+        Warning appended to the titles of the QA plots of a sub-optimal result:
+        the round trip, or the reason the method gave for flagging its result.
+        """
+        if reason:
+            return f"\nWARNING: SUB-OPTIMAL alignment ({reason})"
         return (
             f"\nWARNING: SUB-OPTIMAL alignment (round trip {roundtrip:.3f} px, "
             f"between {self.distance_threshold} and {self.fail_threshold} px)"
@@ -2803,6 +2932,11 @@ class AlignmentPipeline:
         # make an aligner with dither QA path
         self.aligner = self.method(QA_path=QA_dir_dithers, logger=self.logger)
 
+        # the control-shift check of OpticalFlow is a sanity gate with the same
+        # limit as the round trip; the precision is graded by the round trip
+        if hasattr(self.aligner, "control_tolerance"):
+            self.aligner.control_tolerance = self.fail_threshold
+
         self.logger.info(
             f"{self.aligner.name} parameters: " + _format_parameters(self.aligner)
         )
@@ -2875,13 +3009,25 @@ class AlignmentPipeline:
 
                 self.aligner.QA_path = QA_dir_dithers
 
-                # bring dithers to the same WCS and shape using reprojection
-                dither_frame_arrays, dither_frame_wcs = reproject_dithers(
+                # bring dithers to the same WCS and shape using reprojection: the
+                # grid of dither 1, rotated to the field of view (DROT POSANG of
+                # dither 1) so its corners are not cropped away
+                (
+                    dither_frame_arrays,
+                    dither_frame_wcs,
+                    self.grid_angle,
+                ) = reproject_dithers(
                     dither_frame_arrays,
                     dither_frame_wcs,
                     logger=self.logger,
                     method="interpolation",
+                    header=dither_hduls[0][0].header,
+                    return_angle=True,
+                    rotate_grid=self.rotate_grid,
                 )
+
+                # QA plots show the frames north up (unrotated)
+                self.aligner.display_rotation = self.grid_angle
 
                 # remove nan edge
 
@@ -3141,12 +3287,17 @@ class AlignmentPipeline:
                                 f"alignment (no recovery possible)."
                             )
                         elif success in SUBOPTIMAL_STATUSES:
+                            reason = self.science_suboptimal_reasons.get((pointing, i))
                             self.logger.warning(
                                 f"Pointing {pointing}, dither {i+1}: writing a "
-                                f"SUB-OPTIMAL alignment (round trip {roundtrip:.3f} px, "
-                                f"between {self.distance_threshold} and "
-                                f"{self.fail_threshold} px), marked as SUBOPTIMAL in "
-                                f"the output table."
+                                f"SUB-OPTIMAL alignment ("
+                                + (
+                                    reason
+                                    if reason
+                                    else f"round trip {roundtrip:.3f} px, between "
+                                    f"{self.distance_threshold} and {self.fail_threshold} px"
+                                )
+                                + "), marked as SUBOPTIMAL in the output table."
                             )
 
                         # convert offsets and offset errors from detector pixels to sky coordinates (degrees)
@@ -3197,7 +3348,10 @@ class AlignmentPipeline:
                             (tx, ty, rotation_angle),
                             composed_from if composed else None,
                             warning=(
-                                self._suboptimal_note(roundtrip)
+                                self._suboptimal_note(
+                                    roundtrip,
+                                    self.science_suboptimal_reasons.get((pointing, i)),
+                                )
                                 if success in SUBOPTIMAL_STATUSES
                                 else ""
                             ),

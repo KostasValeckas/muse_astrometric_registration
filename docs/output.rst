@@ -109,10 +109,43 @@ the offsets.
 .. note::
     In DS9 (origin lower) the same correction looks clockwise.
 
-All dithers and the reference are reprojected onto the WCS of the first dither of a
-pointing, so all alignments are measured on that pixel grid. Since every frame is
+All dithers and the reference are reprojected onto a common grid per pointing,
+so all alignments are measured on that pixel grid. Since every frame is
 reprojected with its own WCS first, the measured values are the residual
 corrections of the WCS, not the raw rotations.
+
+.. _common_grid:
+
+**The common grid.** By default, it is the WCS of the first dither as it is,
+with the smallest width and height of all dithers. With ``--rotate_grid`` (off
+by default), it is the WCS of the first dither (same pixel scale, same sky
+position of the centre pixel), rotated so that the pixel axes run along the
+edges of the field of view. The angle comes from the ``HIERARCH ESO INS DROT
+POSANG`` keyword of the first dither (folded into [-45, 45) degrees, as a square
+field looks the same every 90 degrees). Without the keyword, the angle is
+measured from the outline of the valid pixels, with a warning. Below 1 degree the
+grid is not rotated. The log reports the angle and its source ("Field of view
+rotated by ..."). On a north-up grid, a field observed at e.g. 45 degrees would
+lose most of its area when the common NaN edges are cropped (the crop is
+symmetric); on the rotated grid only a thin border is cropped.
+
+Consequences for the output with ``--rotate_grid``:
+
+* ``x`` / ``y`` in the dither tables and the QA plots are pixel offsets on the
+  rotated grid (not along RA / Dec). The final RA / Dec offsets are converted
+  with the rotated WCS, so they are not affected. The rotation corrections do not
+  depend on the grid orientation.
+* All QA plots are shown **north up** (the frames as in the input cubes, with the
+  markers and arrows rotated with them), so a rotated field looks tilted in the
+  plots, with blank corners.
+
+**Resampling.** All reprojections (dithers and reference) use 5th-order spline
+interpolation (``reproject_interp`` with ``order=5``). NaN pixels are filled
+before the interpolation (the spline would spread them) and pixels whose
+interpolation touched them are set back to NaN. Of the methods offered by
+``reproject``, this has the lowest resampling error: no measurable position bias
+(below 0.002 px, against about 0.01 px for bilinear interpolation and about 0.1 px
+for the flux-conserving adaptive method).
 
 Dither tables
 -------------

@@ -25,7 +25,8 @@ PointSources
 ------------
 
 Matches point sources with ``astroalign`` and fits a rotation + translation to the
-matched pairs (least-squares errors). astroalign only returns the sources of its
+matched pairs (least-squares errors; the reported errors are at least these, see
+:ref:`errors <known_limitations_errors>`). astroalign only returns the sources of its
 matched triangles (from at most its 50 brightest detections), so its transform is
 used to re-match all sources detected in both frames (3 sigma, min. area 5 px,
 unambiguous mutual nearest neighbours within 3 px); the astroalign matches are kept
@@ -55,8 +56,33 @@ Outliers are rejected with an adaptive threshold (see :ref:`outliers`), limits
 [0.1, 1.5] px. Matched centroids on real MUSE data scatter by 0.2-0.8 px per axis
 and mismatches are off by 1.5-5 px. The first fit uses a robust (soft-L1) loss, so
 mismatches do not set the first threshold. An alignment needs at least 5 accepted
-sources to count as successful; if astroalign finds fewer matches, its settings are
-loosened step by step before giving up.
+sources to count as a regular result; if astroalign finds fewer matches, its settings
+are loosened step by step. If no setting reaches 5, the attempt with the most matches
+is still used, down to 3 sources, if re-matching all detected sources with the
+astroalign transform confirms them (a spurious triangle re-matches no sources).
+
+With fewer than 3 confirmed matches, astroalign (which needs a triangle) is not
+trusted, and a **simple matching fallback** is tried. It is conservative on purpose,
+so it fails rather than matching noise:
+
+* only clear sources are used: 5 sigma, at least 10 px area, at most the 10 brightest
+  per frame;
+* every input / reference pair with an offset within 10 px of the initial guess (or
+  of 0 without one) is a candidate offset. The offset shared by the most pairs (within
+  1.5 px) wins, and it must be unique: no other offset (more than 6 px away) may have
+  as many pairs. A single pair is therefore only accepted if no other pair lies
+  within the 10 px search radius;
+* at that offset, unambiguous mutual nearest neighbours within 1.5 px are matched.
+
+A result from these few sources (fewer than 5, from astroalign or from the fallback)
+is always **sub-optimal**: the rotation is not estimated at all (fixed at 0, whatever
+the run settings; the frames are already reprojected with their WCS), only the
+translation is fitted to the sources, and with fewer than 3 sources its errors are at
+least 0.5 px (the scatter the 1.5 px outlier limit allows). The forward / reverse
+round trip cannot check such a result (both directions use the same few sources), so
+the pipeline marks it sub-optimal and keeps at least the method's own errors. A real
+rotation left in the WCS is absorbed by the translation (a source 100 px from the
+frame centre moves by ~0.9 px per 0.5 degrees), and the reported rotation error is 0.
 
 .. _method_opticalflow:
 
@@ -84,7 +110,8 @@ the fitted rigid model, the residual flow and the residual vectors.
     on the same arrow scale (~7 px shift). **Bottom:** the residual flow of the
     inliers (rms 0.53 px) and the residual vectors with the inlier threshold
     (1.0 px: 3 sigma = 1.14 px, clipped to the upper limit). The title gives the
-    result and the control-shift check (recovered within 0.013 px).
+    result and the control-shift check (recovered within 0.013 px, tolerance
+    1 px).
 
 Because TV-L1 can fail silently (flow frozen at zero, which is perfectly smooth and
 passes the forward/reverse consistency check):
@@ -92,9 +119,16 @@ passes the forward/reverse consistency check):
 * The filtered frames are scaled to unit standard deviation before TV-L1. Without
   this the flow of smooth fields stays at zero (a 3.6 px shift came out as 0.02 px).
 * Control-shift check: the input aligned with the result is shifted by a known
-  (1.7, -2.3) px, and the flow must recover that shift within 0.3 px. If not, the
-  alignment is set as failed (only ``failed_aligment_*.webp``); the log states the
-  recovered error.
+  (1.7, -2.3) px, and the flow must recover that shift within ``--fail_threshold``
+  (default 1 px). If not, the alignment is set as failed (only
+  ``failed_aligment_*.webp``); the log states the recovered error. This is a sanity
+  check, not a precision requirement: a flow that does not follow the image (e.g.
+  frozen at zero) misses the control shift by its whole size (2.9 px), while the
+  precision is graded by the forward / reverse :ref:`round trip
+  <consistency_check>`. (A tighter tolerance of 0.3 px rejected alignments that
+  were fine: on images that differ a lot, e.g. MUSE against a blurrier reference,
+  the flow under-measures the small control shift by ~0.5 px while it measures the
+  large real offset correctly.)
 
 Outliers are rejected with an adaptive threshold (see :ref:`outliers`), limits
 [0.05, 1.0] px (``residual_threshold_min``, ``residual_threshold_max``). The first,
@@ -112,10 +146,20 @@ FFT
 Phase correlation on band-passed (difference of Gaussians) frames, over a range of
 filter scales (sigmas), with a known control offset as a self-check. A translation
 is accepted when several consecutive sigmas agree, the control offset is recovered
-(``control_tol``, 0.05 px), and the peak has at least 90% of the control peak SNR
-and a similar shape (elliptical Gaussian fits, shown in the
-``translation_peak_*.webp`` QA plots). With an initial guess, the peak is only
-searched within +/- 1 px of it.
+(``control_tol``, 0.05 px), and the peak has a similar shape to the control peak
+(elliptical Gaussian fits, shown in the ``translation_peak_*.webp`` QA plots) and at
+least 80% of the SNR of the weaker of the two self-matches (``snr_ratio_min``): the
+control peak of the input, and the same control (the frame against a shifted copy of
+itself) on the reference, compared per sigma. Between 80% and 90%
+(``snr_ratio_good``) the translation is accepted, but the alignment is marked
+**sub-optimal**; the search prefers a run of sigmas that reaches 90% and only falls
+back to a weaker one if there is none (with the angle scan, the result is sub-optimal
+if most fine-scan translations needed the weaker ratio). A real match is limited by
+the worse of the two
+frames (e.g. the blurrier one), so this test is the same in both directions; with
+only the control peak of the input as the yardstick, a sharp MUSE frame against a
+blurrier reference could fail in one direction only. With an initial guess, the peak
+is only searched within +/- 1 px of it.
 
 The direct rotation estimate compares the band-passed frames in polar Fourier
 coordinates, where a rotation becomes a shift in angle, for every sigma, against a
@@ -135,8 +179,9 @@ FFT makes three method-specific QA plots per alignment (and the
     example <worked_example>`. **Left:** the main and the control correlation
     peaks with the expected, integer and refined peak positions and the fitted
     FWHM. **Middle:** x and y cuts through the main peak. **Right:** the fitted
-    peak shapes of the main and control peaks; the SNR ratio (0.94, min. 0.90) and
-    the shape deviation (0.08, max. 0.50) both pass.
+    peak shapes of the main and control peaks; the SNR ratio to the weaker of the
+    two self-matches (0.94, min. 0.80, good from 0.90) and the shape deviation (0.08, max. 0.50)
+    both pass.
 
 .. figure:: pictures/methods_fft_translation_progression.png
     :width: 70%
@@ -198,8 +243,8 @@ The stars are found the same way for all methods:
    arcsec), an axis ratio of at least 0.6, a fit residual of at most 0.5 and a
    Moffat power above 1.6 count as stars. Galaxy nuclei and bright HII regions are
    kept: fitted out to where they dominate, a nucleus looks like a core with very
-   heavy wings (its bulge), at the lower bound of the Moffat power (1.5), while the
-   stars of the tested frames had 1.7 - 3.4. The FWHM of a saturated source is not
+   heavy wings (its bulge), at the lower bound of the Moffat power (1.5), while
+   stars on MUSE frames typically have 1.7 - 3.4. The FWHM of a saturated source is not
    constrained by the fit, so for those the decision rests on the other criteria.
 #. **Both frames:** a source that is star-like in either frame is handled in both
    (its counterpart within 15 px, or a fit at the same position if it is below the
@@ -227,14 +272,8 @@ and the noise level it is set from (dotted). The log has one line per candidate
 ("Bright star filter (...): source at ...") and the rectangle that was used
 ("Bright stars in ...: aligning the largest star-free rectangle ...").
 
-So far this was tested on NGC4535 pointing 3 (two bright foreground stars, one
-saturated in the reference; the star-free rectangle is the lower half of the frame)
-and on synthetic frames with a known transform (recovered within 0.01 px and 0.006
-degrees). On NGC4535 pointing 3 the direct ``FFT`` fit on the rectangle has forward /
-reverse round trips of 0.12 - 0.20 px (0.19 - 0.25 px on the whole frame, with a
-rotation ~1 degree off without any star handling), and ``OpticalFlow`` succeeds in
-at least one direction. A smaller area also means fewer features: in sparse fields
-the bright stars can be most of what the frames share.
+A smaller aligned area also means fewer features: in sparse fields the bright stars
+can be most of what the frames share.
 
 .. _outliers:
 

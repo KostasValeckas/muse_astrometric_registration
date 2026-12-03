@@ -31,6 +31,81 @@ def make_window_wcs(wcs, shape, window, oversample_factor=1):
     return wcs_out, shape_out
 
 
+# spline order of the interpolation of all reprojections (dithers and
+# reference). On real MUSE and reference frames, resampled onto a rotated or
+# sub-pixel shifted grid and back, order 5 halves the error of bilinear
+# interpolation (0.3 vs 0.65 - 0.8 noise sigmas) and adds no measurable
+# position error to stars (<= 0.001 px systematic; bilinear: ~0.01 px), while
+# the adaptive and exact methods blur (see docs, "Reprojection").
+RESAMPLING_ORDER = 5
+
+# margin (input pixels) kept around the region the target grid needs, when the
+# input is cut out before the spline interpolation (a spline reaches a few
+# pixels)
+RESAMPLING_MARGIN = 20
+
+
+def interpolate_nan_safe(source_image, source_wcs, target_wcs, shape_out, order=RESAMPLING_ORDER):
+    """
+    Spline interpolation (`reproject_interp` of `order`) that is safe for NaNs.
+
+    A spline of order > 1 is prefiltered over the whole input, so a single NaN
+    (e.g. the NaN corners of a rotated MUSE footprint) would make the whole
+    output NaN. The NaNs are therefore filled with the median for the spline,
+    and the output is masked again where the bilinear interpolation of the
+    valid-pixel mask is below 0.999 (i.e. wherever a NaN pixel contributes).
+    The input is first cut down to the region the target grid needs (plus
+    `RESAMPLING_MARGIN` pixels), so a large reference is not prefiltered in
+    full.
+
+    Returns
+    -------
+    reprojected_image, footprint : np.ndarray
+    """
+    source_image = np.asarray(source_image, dtype=float)
+    ny_out, nx_out = shape_out
+
+    # input pixels needed: the target grid border mapped onto the input
+    edge = np.concatenate(
+        [
+            np.column_stack([np.arange(nx_out), np.zeros(nx_out)]),
+            np.column_stack([np.arange(nx_out), np.full(nx_out, ny_out - 1)]),
+            np.column_stack([np.zeros(ny_out), np.arange(ny_out)]),
+            np.column_stack([np.full(ny_out, nx_out - 1), np.arange(ny_out)]),
+        ]
+    )
+    world = target_wcs.pixel_to_world_values(edge[:, 0], edge[:, 1])
+    x_in, y_in = source_wcs.world_to_pixel_values(*world)
+    ny_in, nx_in = source_image.shape
+    x0 = int(max(np.floor(np.nanmin(x_in)) - RESAMPLING_MARGIN, 0))
+    x1 = int(min(np.ceil(np.nanmax(x_in)) + RESAMPLING_MARGIN + 1, nx_in))
+    y0 = int(max(np.floor(np.nanmin(y_in)) - RESAMPLING_MARGIN, 0))
+    y1 = int(min(np.ceil(np.nanmax(y_in)) + RESAMPLING_MARGIN + 1, ny_in))
+
+    if x1 <= x0 or y1 <= y0:
+        empty = np.full(shape_out, np.nan)
+        return empty, np.zeros(shape_out)
+
+    cut = source_image[y0:y1, x0:x1]
+    cut_wcs = source_wcs[y0:y1, x0:x1]
+
+    finite = np.isfinite(cut)
+    if not np.any(finite):
+        return np.full(shape_out, np.nan), np.zeros(shape_out)
+
+    filled = np.where(finite, cut, np.median(cut[finite]))
+    reprojected, footprint = reproject_interp(
+        (filled, cut_wcs), target_wcs, shape_out=shape_out, order=order
+    )
+    cover, _ = reproject_interp(
+        (finite.astype(float), cut_wcs), target_wcs, shape_out=shape_out, order="bilinear"
+    )
+    valid = (cover > 0.999) & (footprint > 0)
+    reprojected[~valid] = np.nan
+
+    return reprojected, valid.astype(float)
+
+
 def reproject_image_to_target_wcs(
     source_image,
     source_wcs,
@@ -39,6 +114,7 @@ def reproject_image_to_target_wcs(
     oversample_factor=1,
     method="interpolation",
     logger=None,
+    order=RESAMPLING_ORDER,
 ):
     """
     Reprojects a source image to the WCS of a target image.
@@ -55,7 +131,10 @@ def reproject_image_to_target_wcs(
         The shape of the output image. If None, it will be inferred from the target WCS.
     method : str, optional
         The reprojection method to use. Options are 'interpolation', 'exact', or 'adaptive'.
-        Default is 'interpolation'.
+        Default is 'interpolation': spline interpolation of `order`
+        (default `RESAMPLING_ORDER` = 5), safe for NaNs (`interpolate_nan_safe`).
+    order : int, optional
+        Spline order of 'interpolation'.
         See https://reproject.readthedocs.io/en/stable/ for more details (reproject_interp, reproject_adaptive, reproject_exact).
 
     Returns
@@ -71,12 +150,14 @@ def reproject_image_to_target_wcs(
 
     if logger:
         logger.info(
-            f"Reprojecting image to target WCS with shape {shape_out} using method '{method}'..."
+            f"Reprojecting image to target WCS with shape {shape_out} using method '{method}'"
+            + (f" (spline order {order})" if method == "interpolation" else "")
+            + "..."
         )
 
     if method == "interpolation":
-        reprojected_image, footprint = reproject_interp(
-            (source_image, source_wcs), target_wcs, shape_out=shape_out
+        reprojected_image, footprint = interpolate_nan_safe(
+            source_image, source_wcs, target_wcs, shape_out, order=order
         )
     elif method == "exact":
         reprojected_image, footprint = reproject_exact(
@@ -100,29 +181,199 @@ def reproject_image_to_target_wcs(
     return reprojected_image, footprint
 
 
-def reproject_dithers(dither_set, wcs_set, logger=None, method="interpolation"):
-    """
-    Reprojects a stack of frames to the referrence frame of the first frame in the stack.
+# the common grid of a pointing is rotated to the field only if the footprint
+# of its first dither is rotated by more than this (degrees); below, the grid of
+# the first dither is used as it is
+GRID_ROTATION_MIN_ANGLE = 1.0
 
-    Keeps the minimum width and height from all frames as the shape.
+
+def footprint_angle(image):
+    """
+    Orientation (degrees) of the footprint of `image` (its finite pixels): the
+    angle of the minimum-area rectangle around them (rotating calipers on the
+    convex hull), folded into [-45, 45). Positive counter-clockwise in (x, y)
+    with y the row. NaN if there are too few finite pixels.
+    """
+    from scipy.spatial import ConvexHull
+
+    yy, xx = np.nonzero(np.isfinite(image))
+    if xx.size < 10:
+        return np.nan
+
+    points = np.column_stack([xx, yy]).astype(float)
+    try:
+        hull = points[ConvexHull(points).vertices]
+    except Exception:
+        return np.nan
+
+    best_angle, best_area = 0.0, np.inf
+    edges = np.diff(np.vstack([hull, hull[:1]]), axis=0)
+    for edge in edges:
+        angle = np.arctan2(edge[1], edge[0])
+        c, s = np.cos(angle), np.sin(angle)
+        # hull in the frame of this edge
+        u = hull @ np.array([c, s])
+        v = hull @ np.array([-s, c])
+        area = np.ptp(u) * np.ptp(v)
+        if area < best_area:
+            best_area, best_angle = area, angle
+
+    # a rectangle looks the same every 90 degrees: fold into [-45, 45)
+    return float((np.degrees(best_angle) + 45.0) % 90.0 - 45.0)
+
+
+def grid_angle_from_header(header, wcs, shape):
+    """
+    Orientation (degrees) of the MUSE field of view on the pixel grid of a
+    frame, from the instrument position angle in its header
+    (``HIERARCH ESO INS DROT POSANG``, degrees east of north) and its WCS: the
+    direction at that position angle is mapped onto the grid, and its angle
+    from the x axis is folded into [-45, 45) (the field is square, the dithers
+    of an observing block differ by multiples of 90 degrees). Same convention
+    as `footprint_angle`. None if the header has no position angle.
+    """
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+
+    posang = None if header is None else header.get("HIERARCH ESO INS DROT POSANG")
+    if posang is None:
+        return None
+
+    ny, nx = shape
+    centre = wcs.pixel_to_world((nx - 1) / 2.0, (ny - 1) / 2.0)
+    centre = SkyCoord(centre.ra, centre.dec, frame="icrs")
+    ahead = centre.directional_offset_by(float(posang) * u.deg, 10 * u.arcsec)
+    x0, y0 = wcs.world_to_pixel(centre)
+    x1, y1 = wcs.world_to_pixel(ahead)
+    angle = np.degrees(np.arctan2(float(y1 - y0), float(x1 - x0)))
+    return float((angle + 45.0) % 90.0 - 45.0)
+
+
+def field_aligned_grid(image, wcs, logger=None, angle=None):
+    """
+    A grid for the pointing aligned with the footprint of `image` (the first
+    dither, with WCS `wcs`), so that the field of view is not a rotated square
+    inside a larger frame, whose NaN corners would be cropped away together
+    with half of the field.
+
+    The grid has the projection, tangent point and pixel scale of `wcs`,
+    rotated by `angle` (the field orientation from the header, see
+    `grid_angle_from_header`; if None, measured from the footprint,
+    `footprint_angle`): CD' = CD R. Its
+    centre pixel is at the same sky position as the centre of `image`, so the
+    rotation centre of the alignments (the frame centre) stays at the same
+    point on the sky, and it is large enough to hold the whole footprint. A
+    proper rotation (no flip), so rotations measured on it are the same
+    rotations on the sky as on the original grid.
+
+    Returns
+    -------
+    target_wcs, shape, angle :
+        The grid (or `wcs` itself), its shape (ny, nx) (or the shape of
+        `image`), and the footprint angle in degrees (0 if the grid was not
+        rotated).
+    """
+    source = "the header (DROT POSANG)"
+    if angle is None:
+        angle = footprint_angle(image)
+        source = "the footprint of the first dither (no DROT POSANG in its header)"
+        if logger:
+            logger.warning(
+                f"No DROT POSANG in the header of the first dither: field "
+                f"orientation measured from its footprint ({angle:.2f} degrees)."
+            )
+
+    if not np.isfinite(angle) or abs(angle) <= GRID_ROTATION_MIN_ANGLE:
+        return wcs, image.shape, 0.0
+
+    phi = np.radians(angle)
+    R = np.array([[np.cos(phi), -np.sin(phi)], [np.sin(phi), np.cos(phi)]])
+
+    # old pixel p = c_old + R (p' - c_new): extent of the footprint in the
+    # new frame, symmetric about the centre
+    ny, nx = image.shape
+    c_old = np.array([(nx - 1) / 2.0, (ny - 1) / 2.0])
+    yy, xx = np.nonzero(np.isfinite(image))
+    q = (np.column_stack([xx, yy]) - c_old) @ R  # = R^T (p - c_old) per row
+    half = np.ceil(np.max(np.abs(q), axis=0)) + 1
+    nx_new, ny_new = (2 * half + 1).astype(int)
+    c_new = np.array([(nx_new - 1) / 2.0, (ny_new - 1) / 2.0])
+
+    target_wcs = wcs.deepcopy()
+    cd = wcs.pixel_scale_matrix @ R
+    crpix_old = np.asarray(wcs.wcs.crpix, dtype=float) - 1.0  # 0-based
+    crpix_new = c_new - R.T @ (c_old - crpix_old)
+
+    # (the CD matrix replaces any PC / CDELT of the original: astropy ignores
+    # CDELT once CD is set)
+    if target_wcs.wcs.has_pc():
+        del target_wcs.wcs.pc
+    target_wcs.wcs.cd = cd
+    target_wcs.wcs.crpix = crpix_new + 1.0
+    target_wcs.wcs.set()
+
+    if logger:
+        logger.info(
+            f"Field of view rotated by {angle:.2f} degrees on the grid of the "
+            f"first dither (from {source}): the common grid of the pointing is "
+            f"rotated to the field ({ny} x {nx} -> {ny_new} x {nx_new} px), so "
+            f"its corners are not cropped away."
+        )
+
+    return target_wcs, (int(ny_new), int(nx_new)), float(angle)
+
+
+def reproject_dithers(
+    dither_set,
+    wcs_set,
+    logger=None,
+    method="interpolation",
+    header=None,
+    return_angle=False,
+    rotate_grid=False,
+):
+    """
+    Reproject a stack of frames onto one common grid. Without `rotate_grid`
+    (the default), the grid of the first frame as it is, with the minimum width
+    and height of all frames as the shape. With `rotate_grid`, the grid of the
+    first frame, rotated to its field of view if that is rotated by more than
+    `GRID_ROTATION_MIN_ANGLE` (`field_aligned_grid`; the orientation from
+    `header`, the primary header of the first frame, see
+    `grid_angle_from_header`, or measured from the footprint without one).
+    Otherwise (an unrotated field) the grid of the first frame is used as it
+    is, with the minimum width and height of all frames as the shape.
+
+    Returns (dither_set, wcs_set), and the grid rotation (degrees, 0 if not
+    rotated) if `return_angle`; the reference is reprojected onto the same
+    grid by the callers.
     """
     if logger:
         logger.info(
             f"Reprojecting dithered frames to the reference frame of the first frame using method '{method}'..."
         )
 
-    min_height = min([dither.shape[0] for dither in dither_set])
-    min_width = min([dither.shape[1] for dither in dither_set])
+    if rotate_grid:
+        target_wcs, shape, angle = field_aligned_grid(
+            dither_set[0],
+            wcs_set[0],
+            logger=logger,
+            angle=grid_angle_from_header(header, wcs_set[0], dither_set[0].shape),
+        )
+    else:
+        target_wcs, angle = wcs_set[0], 0.0
 
-    # use reprojection to crop all dithers to the same size and WCS
-    target_wcs = wcs_set[0]
+    if angle == 0.0:
+        # the grid of the first frame, as it is
+        min_height = min([dither.shape[0] for dither in dither_set])
+        min_width = min([dither.shape[1] for dither in dither_set])
+        shape = (min_height, min_width)
 
     for i, dither in enumerate(dither_set):
         reprojected_dither, _ = reproject_image_to_target_wcs(
             dither,
             wcs_set[i],
             target_wcs,
-            shape_out=(min_height, min_width),
+            shape_out=shape,
             method=method,
         )
 
@@ -133,7 +384,95 @@ def reproject_dithers(dither_set, wcs_set, logger=None, method="interpolation"):
     if logger:
         logger.info("Reprojection of dithered frames completed successfully.")
 
+    if return_angle:
+        return dither_set, wcs_set, angle
     return dither_set, wcs_set
+
+
+class NorthUpDisplay:
+    """
+    Display transform for the QA plots of a pointing aligned on a rotated grid
+    (`field_aligned_grid`): frames, points and vectors on the grid are shown
+    in the orientation of the original frames (north up), on a canvas that
+    holds the whole rotated grid. For display only: images are resampled
+    bilinearly, nothing measured uses them. With `angle` 0 everything is
+    returned unchanged.
+
+    Parameters
+    ----------
+    shape : tuple
+        Shape (ny, nx) of the frames on the grid.
+    angle : float
+        Rotation of the grid (degrees, as returned by `field_aligned_grid`).
+    """
+
+    def __init__(self, shape, angle=0.0):
+        self.angle = float(angle or 0.0)
+        self.shape = tuple(shape)
+        ny, nx = self.shape
+        self.c_in = np.array([(nx - 1) / 2.0, (ny - 1) / 2.0])
+        phi = np.radians(self.angle)
+        self.R = np.array([[np.cos(phi), -np.sin(phi)], [np.sin(phi), np.cos(phi)]])
+        if self.identity:
+            self.out_shape = self.shape
+            self.c_out = self.c_in
+        else:
+            corners = np.array([[0, 0], [nx - 1, 0], [0, ny - 1], [nx - 1, ny - 1]], float)
+            q = (corners - self.c_in) @ self.R.T
+            half = np.ceil(np.max(np.abs(q), axis=0)) + 1
+            nx_out, ny_out = (2 * half + 1).astype(int)
+            self.out_shape = (int(ny_out), int(nx_out))
+            self.c_out = np.array([(nx_out - 1) / 2.0, (ny_out - 1) / 2.0])
+
+    @property
+    def identity(self):
+        """True if the grid is not rotated (nothing to transform)."""
+        return abs(self.angle) < 1e-9
+
+    def image(self, image):
+        """The frame `image` (on the grid) north up; NaN outside the grid."""
+        from scipy.ndimage import affine_transform
+
+        if self.identity or image is None:
+            return image
+        image = np.ma.filled(np.asanyarray(image, dtype=float), np.nan)
+        # output (display) pixel p_d -> grid pixel c_in + R^T (p_d - c_out);
+        # affine_transform works in (row, col)
+        Rt = self.R.T
+        matrix = np.array([[Rt[1, 1], Rt[1, 0]], [Rt[0, 1], Rt[0, 0]]])
+        c_out_rc, c_in_rc = self.c_out[::-1], self.c_in[::-1]
+        offset = c_in_rc - matrix @ c_out_rc
+        finite = np.isfinite(image)
+        filled = np.where(finite, image, 0.0)
+        shown = affine_transform(
+            filled, matrix, offset=offset, output_shape=self.out_shape, order=1,
+            mode="constant", cval=0.0,
+        )
+        cover = affine_transform(
+            finite.astype(float), matrix, offset=offset, output_shape=self.out_shape,
+            order=1, mode="constant", cval=0.0,
+        )
+        shown[cover < 0.5] = np.nan
+        return shown
+
+    def points(self, xy):
+        """Grid positions (N, 2) (x, y) on the north-up display."""
+        xy = np.asarray(xy, dtype=float)
+        if self.identity:
+            return xy
+        return self.c_out + (xy - self.c_in) @ self.R.T
+
+    def vectors(self, v):
+        """Vectors (N, 2) (dx, dy) on the grid, rotated to the north-up display."""
+        v = np.asarray(v, dtype=float)
+        if self.identity:
+            return v
+        return v @ self.R.T
+
+    def polygon(self, x0, y0, x1, y1):
+        """Corners (4, 2) of the grid rectangle [x0, x1] x [y0, y1] on the display."""
+        corners = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float)
+        return self.points(corners)
 
 
 def remove_nan_edges_dithers(dither_set, logger=None):
