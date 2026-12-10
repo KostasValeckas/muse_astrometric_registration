@@ -106,6 +106,11 @@ def prepare_pointing(
     grid_angle : float
         Rotation of the common frame against the first exposure (degrees), for
         the north-up display.
+
+    uncropped : tuple
+        (exposures, reference, edge): the exposures and the reference on the
+        whole common grid, before the NaN edges are cut, and the cut (px per
+        side), so the QA plots can show the whole frames (as in the pipeline).
     """
 
     from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
@@ -143,6 +148,7 @@ def prepare_pointing(
     )
 
     original_shape = arrays[0].shape
+    uncropped_arrays = list(arrays)
 
     arrays, edge_cut_value = remove_nan_edges_dithers(arrays, logger=logger)
 
@@ -151,13 +157,20 @@ def prepare_pointing(
     )
 
     reference = reference * pixel_area_factor(wcs_set[0], reference_wcs)
+    uncropped_reference = reference
 
     reference = reference[
         edge_cut_value : reference.shape[0] - edge_cut_value,
         edge_cut_value : reference.shape[1] - edge_cut_value,
     ]
 
-    return arrays, reference, wcs_set[0], grid_angle
+    return (
+        arrays,
+        reference,
+        wcs_set[0],
+        grid_angle,
+        (uncropped_arrays, uncropped_reference, edge_cut_value),
+    )
 
 
 if __name__ == "__main__":
@@ -370,7 +383,7 @@ if __name__ == "__main__":
         # the others
         try:
             files = [os.path.join(input_dir, exposure[2]) for exposure in exposures]
-            arrays, reference, wcs, grid_angle = prepare_pointing(
+            arrays, reference, wcs, grid_angle, uncropped = prepare_pointing(
                 files,
                 reference_data,
                 reference_wcs,
@@ -402,6 +415,21 @@ if __name__ == "__main__":
             if fix is not None and fix != 1.0:
                 reference_data = reference_data * fix
                 reference = reference * fix
+
+            # the whole frames for the QA plots, as the pipeline registers them
+            uncropped_arrays, uncropped_reference, edge = uncropped
+            if fix is not None and fix != 1.0:
+                uncropped_reference = uncropped_reference * fix
+            plotter.QA_uncropped = {}
+            for cropped, whole in zip(
+                arrays + [reference], uncropped_arrays + [uncropped_reference]
+            ):
+                ny, nx = np.shape(whole)[:2]
+                plotter.QA_uncropped[id(cropped)] = (
+                    cropped,
+                    whole,
+                    (edge, ny - edge, edge, nx - edge),
+                )
 
             for i, r in enumerate(rows):
 

@@ -183,6 +183,8 @@ difference is visible; without it, both images are normalised to their maximum a
 in the other QA plots. The difference images made during the measurements are kept
 as they are.
 
+.. _qa_plots:
+
 QA plots
 --------
 
@@ -192,6 +194,13 @@ angle scans, FFT peak and progression plots, optical flow fields, point source
 matches, and a one-page report per pointing. A failed alignment only gets its failed
 difference image (``failed_aligment_*.webp``): the other QA plots of an alignment are
 held back until it succeeds.
+
+All image panels show the whole frame on the :ref:`common grid <common_grid>`
+(north up if the grid is rotated), whatever part of it was aligned: the NaN edges
+cut from all frames of a pointing and, with a bright star, the star-free rectangle
+(see :ref:`methods <methods>`). If only a part was aligned, it is outlined in a
+dashed lime line; outside of it the frames are shown, but they were not used in the
+alignment.
 
 Example QA plots are shown for every :ref:`method <methods>`, the
 :ref:`angle scan <angle_scan>`, :ref:`composed alignments and the per-pointing report

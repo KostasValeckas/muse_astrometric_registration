@@ -404,11 +404,17 @@ class NorthUpDisplay:
         Shape (ny, nx) of the frames on the grid.
     angle : float
         Rotation of the grid (degrees, as returned by `field_aligned_grid`).
+    offset : tuple
+        (x0, y0) added to all positions (`points`, `polygon`) before the
+        transform: the position of pixel (0, 0) of a cropped frame in the
+        frames of `shape`, so positions measured on the crop are shown on the
+        whole (uncropped) frame. Default (0, 0).
     """
 
-    def __init__(self, shape, angle=0.0):
+    def __init__(self, shape, angle=0.0, offset=(0.0, 0.0)):
         self.angle = float(angle or 0.0)
         self.shape = tuple(shape)
+        self.offset = np.asarray(offset, dtype=float)
         ny, nx = self.shape
         self.c_in = np.array([(nx - 1) / 2.0, (ny - 1) / 2.0])
         phi = np.radians(self.angle)
@@ -456,8 +462,8 @@ class NorthUpDisplay:
         return shown
 
     def points(self, xy):
-        """Grid positions (N, 2) (x, y) on the north-up display."""
-        xy = np.asarray(xy, dtype=float)
+        """Grid positions (N, 2) (x, y) on the north-up display (`offset` added first)."""
+        xy = np.asarray(xy, dtype=float) + self.offset
         if self.identity:
             return xy
         return self.c_out + (xy - self.c_in) @ self.R.T

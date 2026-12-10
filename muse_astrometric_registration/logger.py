@@ -141,6 +141,9 @@ def limit_cores(n_cores):
        threadpoolctl. The limits stay for the whole run.
 
     Call it right after the command line is parsed, before the heavy imports.
+    The pipeline commands always call it with 1 (their `--n_cores` is the number
+    of worker processes, see `AlignmentPipeline._run_alignments`);
+    `manual_alignment` with its `--n_cores`.
 
     Parameters
     ----------

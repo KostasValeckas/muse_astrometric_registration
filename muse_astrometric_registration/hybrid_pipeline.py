@@ -446,20 +446,25 @@ def main():
     parser.add_argument(
         "--n_cores",
         type=int,
-        default=None,
-        help="Maximum number of CPU cores (threads) to use. By default the numerical "
-        "libraries (numpy / scipy) use all cores of the machine, also on a cluster "
-        "node where the job was given fewer. Default: no limit.",
+        default=1,
+        help="Number of CPU cores to use: alignments that do not depend on each other "
+        "(the science alignments of a pointing, the pairs of a full dither table) "
+        "run at the same time in this many worker processes. Every process uses one "
+        "core (numpy / scipy are limited to one thread, which is also faster than "
+        "their multi-threading for these image sizes). The results do not depend on "
+        "it. Default is 1.",
     )
 
     args = parser.parse_args()
 
-    # before the heavy imports, see logger.limit_cores
+    if args.n_cores < 1:
+        parser.error("--n_cores must be at least 1")
+
+    # one thread per process, before the heavy imports (see logger.limit_cores);
+    # --n_cores is the number of worker processes (AlignmentPipeline)
     from muse_astrometric_registration.logger import limit_cores
 
-    if args.n_cores is not None and args.n_cores < 1:
-        parser.error("--n_cores must be at least 1")
-    limit_cores(args.n_cores)
+    limit_cores(1)
 
     if args.fail_threshold < args.distance_threshold:
         parser.error("--fail_threshold must be at least --distance_threshold")
@@ -557,6 +562,7 @@ def main():
             ref_filter=args.ref_filter,
             ref_unit=args.ref_unit,
             rotate_grid=args.rotate_grid,
+            n_cores=args.n_cores,
         )
 
         pipeline.logger.info(
@@ -605,6 +611,7 @@ def main():
         ref_filter=args.ref_filter,
         ref_unit=args.ref_unit,
         rotate_grid=args.rotate_grid,
+        n_cores=args.n_cores,
     )
 
     pipeline.logger.info(

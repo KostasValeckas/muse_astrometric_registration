@@ -55,9 +55,11 @@ Flags
       --ref_filter REF_FILTER
                             Filter of the reference for the unit conversion. Default is WFI_BB.
       --ref_unit REF_UNIT   Unit of the reference (e.g. uJy), used instead of its BUNIT.
-      --n_cores N_CORES     Maximum number of CPU cores (threads) to use. By default the
-                            numerical libraries (numpy / scipy) use all cores of the
-                            machine. Default: no limit.
+      --n_cores N_CORES     Number of CPU cores to use: independent alignments run at
+                            the same time in this many worker processes, one core each.
+                            Default is 1.
+
+``--n_cores`` works as in the :ref:`hybrid run <n_cores>`.
 
 See :ref:`alignment methods <methods>` (and how :ref:`bright stars <bright_star_filter>`
 are handled), :ref:`angle scan <angle_scan>`,

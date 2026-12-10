@@ -56,8 +56,10 @@ recovery).
 The reported result of a pair is the **mean** of the forward alignment and the
 inverted reverse alignment, and the **error** of every parameter (x, y, rotation)
 is half the difference between the two, the standard error of the mean of two
-estimates (see :ref:`known limitations <known_limitations_errors>`). The error
-estimates of the methods themselves are not used.
+estimates (see :ref:`known limitations <known_limitations_errors>`). The
+method's own error estimates are used as a floor (the larger of the two) for results
+the method marks as sub-optimal itself, and always for ``PointSources``, whose two
+directions fit the same matched sources.
 
 Recovering failed alignments
 ----------------------------

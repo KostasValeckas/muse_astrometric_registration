@@ -85,9 +85,9 @@ Flags
       --ref_filter REF_FILTER
                             Default is WFI_BB.
       --ref_unit REF_UNIT   Unit of the reference (e.g. uJy), used instead of its BUNIT.
-      --n_cores N_CORES     Maximum number of CPU cores (threads) to use. By default the
-                            numerical libraries (numpy / scipy) use all cores of the
-                            machine. Default: no limit.
+      --n_cores N_CORES     Number of CPU cores to use: independent alignments run at
+                            the same time in this many worker processes, one core each.
+                            Default is 1.
 
 See :ref:`alignment methods <methods>` (and how :ref:`bright stars <bright_star_filter>`
 are handled), :ref:`angle scan <angle_scan>`,
@@ -96,10 +96,21 @@ are handled), :ref:`angle scan <angle_scan>`,
 :ref:`reference flux scaling <scale_ref>` (``--scale-ref``, ``--ref_filter``,
 ``--ref_unit``).
 
-On a cluster, set ``--n_cores`` to the number of cores the job was given (e.g.
-``--n_cores $SLURM_CPUS_PER_TASK`` with SLURM): otherwise numpy and scipy start one
-thread per core of the whole node. The log lists the threads of every thread pool
-at the start ("Thread pools: ...").
+.. _n_cores:
+
+**Cores.** ``--n_cores N`` runs up to N alignments at the same time, in worker
+processes: the science alignments of a pointing (both directions of every dither)
+and the pairs of a full dither table. The steps in between (round-trip checks,
+recovery, targeted dither links, QA reports, flux normalisation) and the methods of
+a hybrid run still run one after the other, so a pointing with many dithers profits
+most. Every process uses one core: numpy and scipy are always limited to one thread
+(their multi-threading is slower than one thread for these image sizes; the log
+lists the thread pools at the start, "Thread pools: ..."). The results do not
+depend on ``--n_cores``. The workers write their QA plots and log lines
+themselves, so the log lines of alignments that run at the same time are
+interleaved; every line names its alignment. On a cluster, set it to the number of
+cores the job was given (e.g. ``--n_cores $SLURM_CPUS_PER_TASK`` with SLURM), and
+see the memory: every worker holds the frames of the pointing.
 
 Output directory
 ----------------

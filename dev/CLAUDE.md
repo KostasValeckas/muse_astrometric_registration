@@ -149,11 +149,19 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   chosen (`--plot_headless`).
 - A new command needs a `main()` and an entry in `console_scripts` in
   `setup.cfg`; dependencies go into `install_requires` there (minimum versions).
-- `--n_cores`: every command calls `logger.limit_cores(args.n_cores)` right after
-  `parse_args()`, before the heavy imports (environment variables for libraries
-  loaded later, threadpoolctl for the ones already loaded, e.g. numpy imported by
-  the command module). The code itself is single threaded; do not add parallel
-  code without honouring this limit.
+- `--n_cores` (single / hybrid): the number of worker processes of
+  `AlignmentPipeline._run_alignments`, which runs batches of independent
+  alignments (science alignments of a pointing, pairs of a full dither table) in
+  processes forked from the pipeline (`_ALIGNMENT_BATCH`: aligner and frames are
+  inherited, not pickled, so `QA_uncropped`'s id() keys stay valid; only the job
+  index goes out, (result, suboptimal_reason) comes back, results in job order).
+  Aligner state changed inside a worker is lost: anything the pipeline needs from
+  a run must be in its return value or `suboptimal_reason`. Targeted dither links
+  stay serial (each depends on the last). The commands always call
+  `logger.limit_cores(1)` right after `parse_args()`, before the heavy imports:
+  BLAS multi-threading was ~25 % slower than one thread on the NGC1365 example
+  (Dec 2026). `manual_alignment` keeps `--n_cores` as the thread limit (one
+  alignment, nothing to run in parallel).
 
 ## Invariants that are easy to break
 
@@ -189,6 +197,16 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   plot is written directly, not buffered. The pipeline's own frames (flux
   normalisation, final difference images) are untouched. Tested on NGC4535 P3
   and synthetic frames only.
+- **Whole-frame QA plots**: the methods align cropped frames (NaN edges cut by
+  `remove_nan_edges_dithers`, symmetric; star-free rectangle), but every QA image
+  plot shows the whole frame. The pipeline registers each cropped array in
+  `aligner.QA_uncropped` (`id(cropped)` -> (cropped, whole, (y0, y1, x0, x1)),
+  `_register_uncropped`, reset per pointing); the run wrapper keeps the canvas of
+  the running pair (`_QA_canvas`, composed with the star crop). Plots go through
+  `_QA_view` / `_QA_whole_frame` (parameters converted with `crop_parameters`,
+  `NorthUpDisplay(offset=...)` for overlays) and `_outline_aligned_area` (lime
+  dashed). Unregistered frames are plotted as given. The replot script registers
+  the same way.
 - **Status codes** (tables and QA, constants `STATUS_*` in `pipeline.py`):
   1 direct and good (round trip <= `distance_threshold`, 0.1 px), 0.9 direct
   and sub-optimal (<= `fail_threshold`, 1 px), 0.5 composed or mirrored from

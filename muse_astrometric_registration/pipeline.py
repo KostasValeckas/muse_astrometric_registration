@@ -10,9 +10,12 @@ import time
 
 import itertools
 import json
+import logging
+import multiprocessing
 import os
 import pathlib
 from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 
 from muse_astrometric_registration.methods import NoAlignment
 
@@ -444,6 +447,87 @@ def _format_parameters(obj):
 RUN_MANIFEST_NAME = "run_manifest.json"
 
 
+# ----------------------------------------------------------------------
+# Parallel alignments (--n_cores)
+# ----------------------------------------------------------------------
+# A batch of independent alignments (the science alignments of a pointing,
+# the pairs of a full dither table) is run by worker processes, forked from
+# the pipeline. The aligner and the frames are inherited with the fork (not
+# copied through a pipe), so the workers see them exactly as the pipeline
+# does, including `AligmentMethod.QA_uncropped`, which is keyed by id() of
+# the frames. Only the job index goes to a worker and only the result comes
+# back; every worker writes its own QA plots. Its log records are collected
+# and sent back with the result, and the pipeline writes them in the order of
+# the jobs, so the log reads as in a serial run (`_RecordCollector`).
+
+# (aligner, jobs) of the batch that is being run, set before the fork
+_ALIGNMENT_BATCH = None
+
+
+def _init_alignment_worker():
+    """
+    Set up a forked alignment worker: the default SIGTERM handling (the
+    pipeline turns SIGTERM into SystemExit, see `logger.exit_on_sigterm`; a
+    worker should just stop), Ctrl-C ignored (it reaches all processes; the
+    pipeline stops the workers, see `AlignmentPipeline._run_alignments`) and a
+    non-interactive matplotlib backend (the QA plots are only saved).
+    """
+    import signal
+
+    import matplotlib.pyplot as plt
+
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    plt.switch_backend("Agg")
+
+
+class _RecordCollector(logging.Handler):
+    """
+    Log handler of an alignment worker: keeps the records of one job, ready
+    to be sent to the pipeline (message formatted, traceback as text), which
+    writes them with its own handlers (`AlignmentPipeline._run_alignments`).
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        """Keep `record`, with everything that cannot be sent to the pipeline turned into text."""
+        if record.exc_info:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        record.msg = record.getMessage()
+        record.args = None
+        record.exc_info = None
+        self.records.append(record)
+
+
+def _run_alignment_job(index):
+    """
+    Run job `index` of `_ALIGNMENT_BATCH` in a worker.
+
+    Returns (result of aligner.run, aligner.suboptimal_reason, log records of
+    the job).
+    """
+    aligner, jobs = _ALIGNMENT_BATCH
+    args, kwargs = jobs[index]
+
+    # the records of this job go back to the pipeline instead of to the log
+    logger = getattr(aligner, "logger", None)
+    collector = _RecordCollector()
+    if logger is None:
+        result = aligner.run(*args, **kwargs)
+    else:
+        handlers = logger.handlers
+        logger.handlers = [collector]
+        try:
+            result = aligner.run(*args, **kwargs)
+        finally:
+            logger.handlers = handlers
+
+    return result, getattr(aligner, "suboptimal_reason", None), collector.records
+
+
 def check_run_manifest(output_dir, input_dir, reference_file):
     """
     Guard against writing a run into an output directory that holds the output
@@ -546,6 +630,7 @@ class AlignmentPipeline:
         ref_filter=DEFAULT_REFERENCE_FILTER,
         ref_unit=None,
         rotate_grid=False,
+        n_cores=1,
     ):
         """
         Initialize the AlignmentPipeline.
@@ -609,12 +694,21 @@ class AlignmentPipeline:
                 footprint without one), so a rotated field loses only a thin
                 border to the NaN-edge crop; the QA plots are shown north up.
                 If False (default), the grid of the first dither as it is.
+            n_cores (int): Number of alignments run at the same time, by worker
+                processes (`_run_alignments`): the science alignments of a
+                pointing and the pairs of a full dither table. Every process
+                uses one core (the thread pools of numpy / scipy are limited
+                to one thread, `logger.limit_cores`). The results are the same
+                as with 1 (default, no worker processes).
         """
 
         if dither_mode not in ("full", "targeted"):
             raise ValueError(
                 f"dither_mode must be 'full' or 'targeted', got {dither_mode!r}"
             )
+
+        if int(n_cores) < 1:
+            raise ValueError(f"n_cores must be at least 1, got {n_cores}.")
 
         if not fail_threshold >= distance_threshold:
             raise ValueError(
@@ -659,6 +753,7 @@ class AlignmentPipeline:
         self.scale_ref = scale_ref
         self.ref_filter = ref_filter
         self.ref_unit = ref_unit
+        self.n_cores = int(n_cores)
 
         # flux normalisation of every exposure with a result, per (pointing,
         # dither): (FLUX_SCALE, BACKGROUND), NaN if the fit is not usable
@@ -1124,6 +1219,26 @@ class AlignmentPipeline:
 
         return sucess_table
 
+    def _register_uncropped(self, cropped, uncropped, edge):
+        """
+        Register the uncropped frame behind a frame cut by `edge` px on every
+        side (`remove_nan_edges_dithers`), so the QA plots of the method show
+        the whole frame (`AligmentMethod._QA_view`).
+        """
+        ny, nx = np.shape(uncropped)[:2]
+        self.aligner.QA_uncropped[id(cropped)] = (
+            cropped,
+            uncropped,
+            (edge, ny - edge, edge, nx - edge),
+        )
+
+    def _QA_shown(self, frame):
+        """`frame` for a QA thumbnail: uncropped if registered, north up."""
+        registered = self.aligner._QA_uncropped_of(frame)
+        if registered is not None:
+            frame = registered[0]
+        return NorthUpDisplay(np.shape(frame)[:2], self.grid_angle).image(frame)
+
     def _plot_dither_alignment(
         self,
         dither_set,
@@ -1193,9 +1308,7 @@ class AlignmentPipeline:
                 ax.axis("off")  # unused cell in the grid
                 continue
             # north up (the grid may be rotated to the field)
-            shown = NorthUpDisplay(dither_set[k].shape, self.grid_angle).image(
-                dither_set[k]
-            )
+            shown = self._QA_shown(dither_set[k])
             vmin, vmax = _display_limits(shown)
             ax.imshow(
                 shown,
@@ -1357,10 +1470,112 @@ class AlignmentPipeline:
 
         return tuple(tables)
 
-    def _align_dither_pair(self, i, j, dither_set, wcs_set, method, obs_name, tables):
+    def _run_alignments(self, aligner, jobs):
         """
-        Align dither i -> dither j (run(dither_i, dither_j)) and store the
-        result in entry [i, j] of `tables` (as given by `_empty_dither_tables`).
+        Run a batch of independent alignments, `aligner.run(*args, **kwargs)`
+        for every (args, kwargs) in `jobs`.
+
+        With `n_cores` > 1 (and more than one job), worker processes run up to
+        `n_cores` of them at the same time (see `_run_alignment_job`), else
+        they run here one after the other. Either way the results come back in
+        the order of `jobs`, so the tables are filled in the same order and
+        are the same as in a serial run.
+
+        Returns a list of (result of aligner.run, aligner.suboptimal_reason).
+        """
+
+        if self.n_cores <= 1 or len(jobs) <= 1:
+            results = []
+            for args, kwargs in jobs:
+                result = aligner.run(*args, **kwargs)
+                results.append((result, getattr(aligner, "suboptimal_reason", None)))
+            return results
+
+        global _ALIGNMENT_BATCH
+
+        n_workers = min(self.n_cores, len(jobs))
+        self.logger.info(
+            f"Running {len(jobs)} alignments with {n_workers} worker processes."
+        )
+
+        # the log lines written so far must not be written again by a worker
+        for handler in self.logger.handlers:
+            handler.flush()
+
+        results = []
+        _ALIGNMENT_BATCH = (aligner, jobs)
+        pool = ProcessPoolExecutor(
+            max_workers=n_workers,
+            mp_context=multiprocessing.get_context("fork"),
+            initializer=_init_alignment_worker,
+        )
+        try:
+            # one job at a time per worker (the jobs take seconds to minutes);
+            # the results come in the order of the jobs, and the log records
+            # of a job are written as soon as it and all the jobs before it
+            # are done
+            for result, reason, records in pool.map(
+                _run_alignment_job, range(len(jobs))
+            ):
+                for record in records:
+                    self.logger.handle(record)
+                results.append((result, reason))
+
+        except BaseException:
+            # interrupted (Ctrl-C, SIGTERM) or a worker died: stop now, not
+            # after the remaining jobs of the batch (shutdown forgets the
+            # processes, so they are taken first)
+            processes = list((getattr(pool, "_processes", None) or {}).values())
+            pool.shutdown(wait=False, cancel_futures=True)
+            for process in processes:
+                process.terminate()
+            raise
+
+        else:
+            pool.shutdown()
+
+        finally:
+            _ALIGNMENT_BATCH = None
+
+        return results
+
+    def _dither_pair_job(self, i, j, dither_set, wcs_set, obs_name):
+        """
+        The alignment dither i -> dither j (run(dither_i, dither_j)) as a job
+        for `_run_alignments`: (args, kwargs) of the run, with the initial
+        guess from earlier runs (if any sources are given).
+        """
+
+        # Same WCS convention as the science alignment: the first image
+        # is the "reference", so reference_wcs belongs to the first image
+        # and input_wcs to the second.  (All WCSs are identical after
+        # reproject_dithers, so this only matters for correctness.)
+
+        guess_translation, guess_rotation, _ = self._get_initial_guess(
+            "dither", obs_name, i, j=j
+        )
+
+        return (
+            (
+                dither_set[i],
+                dither_set[j],
+                f"{obs_name}_dither_{i+1}_to_dither_{j+1}",
+            ),
+            dict(
+                input_wcs=wcs_set[j],
+                reference_wcs=wcs_set[i],
+                initial_guess_translation=guess_translation,
+                initial_guess_rotation=guess_rotation,
+                skip_rotation_estimation=self.skip_rotation_estimation,
+                scan_for_angles=self.scan_for_angles,
+            ),
+        )
+
+    def _store_dither_pair(self, i, j, result, reason, obs_name, tables):
+        """
+        Store the result of the alignment dither i -> dither j (as returned by
+        `_run_alignments`) in entry [i, j] of `tables` (as given by
+        `_empty_dither_tables`).
 
         Returns True if the alignment succeeded.
         """
@@ -1375,33 +1590,13 @@ class AlignmentPipeline:
             succes_table,
         ) = tables
 
-        # Same WCS convention as the science alignment: the first image
-        # is the "reference", so reference_wcs belongs to the first image
-        # and input_wcs to the second.  (All WCSs are identical after
-        # reproject_dithers, so this only matters for correctness.)
-
-        # initial guess from earlier runs (if any sources are given)
-        guess_translation, guess_rotation, _ = self._get_initial_guess(
-            "dither", obs_name, i, j=j
-        )
-
         (
             (tx, ty),
             rotation_angle,
             (tx_error, ty_error),
             rotation_error,
             success,
-        ) = method.run(
-            dither_set[i],
-            dither_set[j],
-            f"{obs_name}_dither_{i+1}_to_dither_{j+1}",
-            input_wcs=wcs_set[j],
-            reference_wcs=wcs_set[i],
-            initial_guess_translation=guess_translation,
-            initial_guess_rotation=guess_rotation,
-            skip_rotation_estimation=self.skip_rotation_estimation,
-            scan_for_angles=self.scan_for_angles,
-        )
+        ) = result
 
         x_return_table[i, j] = tx
         y_return_table[i, j] = ty
@@ -1412,11 +1607,29 @@ class AlignmentPipeline:
         rotation_error_table[i, j] = rotation_error
 
         succes_table[i, j] = success
-        self._dither_method_flags[(obs_name, i, j)] = getattr(
-            method, "suboptimal_reason", None
-        )
+        self._dither_method_flags[(obs_name, i, j)] = reason
 
         return succes_table[i, j] == 1
+
+    def _align_dither_pair(self, i, j, dither_set, wcs_set, method, obs_name, tables):
+        """
+        Align dither i -> dither j (run(dither_i, dither_j)) here, and store the
+        result in entry [i, j] of `tables` (as given by `_empty_dither_tables`).
+
+        Returns True if the alignment succeeded.
+        """
+
+        args, kwargs = self._dither_pair_job(i, j, dither_set, wcs_set, obs_name)
+        result = method.run(*args, **kwargs)
+
+        return self._store_dither_pair(
+            i,
+            j,
+            result,
+            getattr(method, "suboptimal_reason", None),
+            obs_name,
+            tables,
+        )
 
     def _save_dither_tables(self, obs_name, tables):
         """
@@ -1751,21 +1964,28 @@ class AlignmentPipeline:
         # first aligment, all pairs of dithers are aligned to each other,
         # and the tables are populated
 
+        # a dither aligned to itself is the identity transform: it is not run
+        # (some methods would measure noise, and it costs a full alignment
+        # with QA plots)
         for i in range(n_dithers):
-            for j in range(n_dithers):
+            for table in tables[:6]:
+                table[i, i] = 0.0
+            succes_table[i, i] = 1
 
-                # a dither aligned to itself is the identity transform: it is
-                # not run (some methods would measure noise, and it costs a
-                # full alignment with QA plots)
-                if i == j:
-                    for table in tables[:6]:
-                        table[i, j] = 0.0
-                    succes_table[i, j] = 1
-                    continue
-
-                self._align_dither_pair(
-                    i, j, dither_set, wcs_set, method, obs_name, tables
-                )
+        # all other pairs are independent: run as one batch (in parallel with
+        # n_cores > 1), stored in the order of the pairs
+        pairs = [
+            (i, j) for i in range(n_dithers) for j in range(n_dithers) if i != j
+        ]
+        results = self._run_alignments(
+            method,
+            [
+                self._dither_pair_job(i, j, dither_set, wcs_set, obs_name)
+                for i, j in pairs
+            ],
+        )
+        for (i, j), (result, reason) in zip(pairs, results):
+            self._store_dither_pair(i, j, result, reason, obs_name, tables)
 
         # check the round trip of every pair measured in both directions: good,
         # sub-optimal (both kept, as the mean of the two directions with
@@ -1989,9 +2209,7 @@ class AlignmentPipeline:
             ax_img, ax = panel_axes(i)
 
             # north up (the grid may be rotated to the field)
-            image = NorthUpDisplay(dither_frame_arrays[i].shape, self.grid_angle).image(
-                dither_frame_arrays[i]
-            )
+            image = self._QA_shown(dither_frame_arrays[i])
             vmin, vmax = _display_limits(image)
             ax_img.imshow(
                 image,
@@ -2088,9 +2306,7 @@ class AlignmentPipeline:
         ref_key = (
             pointing if pointing in reprojected_reference_frames else (pointing, 0)
         )
-        reference_frame_pointing = NorthUpDisplay(
-            reprojected_reference_frames[ref_key].shape, self.grid_angle
-        ).image(reprojected_reference_frames[ref_key])
+        reference_frame_pointing = self._QA_shown(reprojected_reference_frames[ref_key])
         v_med = np.nanmedian(reference_frame_pointing)
         v_std = np.nanstd(reference_frame_pointing)
 
@@ -2252,7 +2468,7 @@ class AlignmentPipeline:
 
         return fig, axes
 
-    def _science_forward_reverse(
+    def _science_jobs(
         self,
         pointing,
         i,
@@ -2262,8 +2478,60 @@ class AlignmentPipeline:
         dither_wcs,
     ):
         """
-        Align dither `i` to the reference in both directions and check that the
-        two results are consistent.
+        The forward and the reverse science alignment of dither `i` as jobs
+        for `_run_alignments`: [(args, kwargs) of run(reference, dither),
+        (args, kwargs) of run(dither, reference)], with the initial guesses
+        from earlier runs (if any sources are given).
+        """
+
+        guess_translation, guess_rotation, _ = self._get_initial_guess(
+            "science_forward", pointing, i, shape=dither_frame.shape, wcs=dither_wcs
+        )
+        guess_translation_rev, guess_rotation_rev, _ = self._get_initial_guess(
+            "science_reverse", pointing, i, shape=dither_frame.shape, wcs=dither_wcs
+        )
+
+        common = dict(
+            skip_rotation_estimation=self.skip_rotation_estimation,
+            scan_for_angles=self.scan_for_angles,
+        )
+
+        return [
+            (
+                (
+                    reference_frame,
+                    dither_frame,
+                    f"{pointing}_dither_{i+1}_to_reference",
+                ),
+                dict(
+                    input_wcs=dither_wcs,
+                    reference_wcs=reference_wcs,
+                    initial_guess_translation=guess_translation,
+                    initial_guess_rotation=guess_rotation,
+                    **common,
+                ),
+            ),
+            (
+                (
+                    dither_frame,
+                    reference_frame,
+                    f"{pointing}_reference_to_dither_{i+1}",
+                ),
+                dict(
+                    input_wcs=reference_wcs,
+                    reference_wcs=dither_wcs,
+                    initial_guess_translation=guess_translation_rev,
+                    initial_guess_rotation=guess_rotation_rev,
+                    **common,
+                ),
+            ),
+        ]
+
+    def _science_forward_reverse(self, pointing, i, dither_frame, results):
+        """
+        Check that the forward and the reverse science alignment of dither `i`
+        (`results`, as returned by `_run_alignments` for `_science_jobs`) are
+        consistent, and combine them.
 
         Direction convention: run(reference, dither) gives ref -> dither, and
         run(dither, reference) gives dither -> ref, so the second should be the
@@ -2280,52 +2548,25 @@ class AlignmentPipeline:
         round trip beyond `fail_threshold`) or 0 (both directions failed).
         """
 
-        # initial guesses from earlier runs (if any sources are given)
-        guess_translation, guess_rotation, _ = self._get_initial_guess(
-            "science_forward", pointing, i, shape=dither_frame.shape, wcs=dither_wcs
-        )
-        guess_translation_rev, guess_rotation_rev, _ = self._get_initial_guess(
-            "science_reverse", pointing, i, shape=dither_frame.shape, wcs=dither_wcs
-        )
-
         (
-            (tx, ty),
-            rotation_angle,
-            (tx_error, ty_error),
-            rotation_error,
-            success,
-        ) = self.aligner.run(
-            reference_frame,
-            dither_frame,
-            f"{pointing}_dither_{i+1}_to_reference",
-            input_wcs=dither_wcs,
-            reference_wcs=reference_wcs,
-            initial_guess_translation=guess_translation,
-            initial_guess_rotation=guess_rotation,
-            skip_rotation_estimation=self.skip_rotation_estimation,
-            scan_for_angles=self.scan_for_angles,
-        )
-        reason_forward = getattr(self.aligner, "suboptimal_reason", None)
-
-        (
-            (tx_rev, ty_rev),
-            rotation_angle_rev,
-            (tx_error_rev, ty_error_rev),
-            rotation_error_rev,
-            success_rev,
-        ) = self.aligner.run(
-            dither_frame,
-            reference_frame,
-            f"{pointing}_reference_to_dither_{i+1}",
-            input_wcs=reference_wcs,
-            reference_wcs=dither_wcs,
-            initial_guess_translation=guess_translation_rev,
-            initial_guess_rotation=guess_rotation_rev,
-            skip_rotation_estimation=self.skip_rotation_estimation,
-            scan_for_angles=self.scan_for_angles,
-        )
-
-        reason_reverse = getattr(self.aligner, "suboptimal_reason", None)
+            (
+                (tx, ty),
+                rotation_angle,
+                (tx_error, ty_error),
+                rotation_error,
+                success,
+            ),
+            reason_forward,
+        ), (
+            (
+                (tx_rev, ty_rev),
+                rotation_angle_rev,
+                (tx_error_rev, ty_error_rev),
+                rotation_error_rev,
+                success_rev,
+            ),
+            reason_reverse,
+        ) = results
 
         fwd_ok = success == 1
         rev_ok = success_rev == 1
@@ -3035,6 +3276,9 @@ class AlignmentPipeline:
 
                 original_shape = dither_frame_arrays[0].shape
 
+                # the uncropped frames, for the QA plots (`_register_uncropped`)
+                uncropped_dither_frames = list(dither_frame_arrays)
+
                 dither_frame_arrays, edge_cut_value = remove_nan_edges_dithers(
                     dither_frame_arrays, logger=self.logger
                 )
@@ -3064,6 +3308,8 @@ class AlignmentPipeline:
                         reprojected_reference_frame * area_factor
                     )
 
+                uncropped_reference_frame = reprojected_reference_frame
+
                 # also crop the same edges as the dither frames to ensure consistency
                 reprojected_reference_frame = reprojected_reference_frame[
                     edge_cut_value : reprojected_reference_frame.shape[0]
@@ -3074,6 +3320,14 @@ class AlignmentPipeline:
 
                 # keep this for plotting later
                 reprojected_reference_frames[pointing] = reprojected_reference_frame
+
+                # the QA plots show the uncropped frames
+                self.aligner.QA_uncropped = {}
+                for cropped, uncropped in zip(dither_frame_arrays, uncropped_dither_frames):
+                    self._register_uncropped(cropped, uncropped, edge_cut_value)
+                self._register_uncropped(
+                    reprojected_reference_frame, uncropped_reference_frame, edge_cut_value
+                )
 
                 # check the unit of the reference before any alignment (also
                 # before the dither alignment): the unit of the header, else the
@@ -3110,6 +3364,12 @@ class AlignmentPipeline:
                         reprojected_reference_frame = reprojected_reference_frame * fix
                         reprojected_reference_frames[pointing] = (
                             reprojected_reference_frame
+                        )
+                        uncropped_reference_frame = uncropped_reference_frame * fix
+                        self._register_uncropped(
+                            reprojected_reference_frame,
+                            uncropped_reference_frame,
+                            edge_cut_value,
                         )
 
                 if not skip_dithers and self.dither_mode == "full":
@@ -3152,20 +3412,33 @@ class AlignmentPipeline:
                 # set the QA path for the science alignment to the science QA directory
                 self.aligner.QA_path = QA_dir_science
 
-                # 1) align every dither to the reference both ways and check consistency
+                # 1) align every dither to the reference both ways and check
+                #    consistency; all these alignments are independent: run as
+                #    one batch (in parallel with n_cores > 1)
+                jobs = []
                 for i in range(len(dither_frame_arrays)):
 
                     self.logger.info(
                         f"Aligning dither frame {dither_frames[i]} to reference frame {self.reference_file}"
                     )
 
-                    science_tables[pointing][i] = self._science_forward_reverse(
+                    jobs += self._science_jobs(
                         pointing,
                         i,
                         reprojected_reference_frame,
                         dither_frame_arrays[i],
                         reference_WCS_reprojected,
                         dither_frame_wcs[i],
+                    )
+
+                results = self._run_alignments(self.aligner, jobs)
+
+                for i in range(len(dither_frame_arrays)):
+                    science_tables[pointing][i] = self._science_forward_reverse(
+                        pointing,
+                        i,
+                        dither_frame_arrays[i],
+                        results[2 * i : 2 * i + 2],
                     )
 
                 # targeted mode: align only the dither links needed to recover the

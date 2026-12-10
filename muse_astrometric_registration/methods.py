@@ -407,6 +407,13 @@ class AligmentMethod(ABC):
         # frames north up (`_display`)
         self.display_rotation = 0.0
 
+        # the whole (uncropped) frames behind the frames the method aligns,
+        # for the QA plots (see `_QA_view`): id(frame) -> (frame, whole frame,
+        # crop), filled by the pipeline. `_QA_canvas` holds the whole frames
+        # of the alignment in progress (set by the run() wrapper)
+        self.QA_uncropped = {}
+        self._QA_canvas = None
+
     # ------------------------------------------------------------------
     # QA plots of failed alignments
     #
@@ -453,6 +460,11 @@ class AligmentMethod(ABC):
             # run(reference_frame, input_frame, obs_name, ...)
             obs_name = kwargs.get("obs_name", args[2] if len(args) > 2 else "?")
 
+            if outermost:
+                # whole frames for the QA plots of this alignment (`_QA_view`)
+                previous_canvas = self._QA_canvas
+                self._QA_canvas = self._QA_canvas_of(args, kwargs)
+
             try:
                 # bright stars, once per alignment (see `_handle_bright_stars`)
                 crop = None
@@ -460,6 +472,11 @@ class AligmentMethod(ABC):
                     args, kwargs, crop = self._handle_bright_stars(
                         run, args, kwargs, obs_name
                     )
+
+                    # the frames are now the star-free rectangle of the frames
+                    # the canvas was made for
+                    if crop is not None and self._QA_canvas is not None:
+                        self._QA_canvas = self._QA_canvas_crop(self._QA_canvas, crop)
 
                 result = run(self, *args, **kwargs)
 
@@ -470,6 +487,7 @@ class AligmentMethod(ABC):
                 if not outermost:
                     raise
                 self._QA_buffer = None
+                self._QA_canvas = previous_canvas
 
                 # an unexpected error in one alignment must not end a long run:
                 # it is logged with the traceback and counted, and the
@@ -488,6 +506,7 @@ class AligmentMethod(ABC):
                 self._QA_depth -= 1
                 if outermost:
                     self._QA_buffer = None
+                    self._QA_canvas = previous_canvas
                 raise
 
             self._QA_depth -= 1
@@ -501,6 +520,7 @@ class AligmentMethod(ABC):
                 )
 
             if outermost:
+                self._QA_canvas = previous_canvas
                 buffered, self._QA_buffer = self._QA_buffer, None
                 success = bool(result[-1]) if isinstance(result, tuple) else False
 
@@ -523,6 +543,167 @@ class AligmentMethod(ABC):
         """North-up display transform of the QA plots for frames of `shape`
         (`geometry.NorthUpDisplay` with `display_rotation`)."""
         return NorthUpDisplay(shape, getattr(self, "display_rotation", 0.0))
+
+    # ------------------------------------------------------------------
+    # QA plots on the whole (uncropped) frames
+    #
+    # The methods align cropped frames: the pipeline cuts the NaN edges of the
+    # common grid (`geometry.remove_nan_edges_dithers`, symmetric), and with
+    # bright stars FFT and OpticalFlow align only the star-free rectangle.
+    # The QA plots always show the whole frames instead, with the aligned
+    # area outlined: the pipeline registers the whole frame behind every
+    # cropped frame (`QA_uncropped`), the run() wrapper keeps the whole frames
+    # of the alignment in progress (`_QA_canvas`, cropped further with the
+    # star-free rectangle), and `_QA_view` swaps them in. Parameters measured
+    # on the crop are converted to the whole frame (`geometry.crop_parameters`)
+    # and positions are shifted by the offset of the crop (the `offset` of
+    # `geometry.NorthUpDisplay`). Without whole frames (e.g. a method run on
+    # its own), the plots show the frames they are given.
+    # ------------------------------------------------------------------
+
+    def _QA_uncropped_of(self, frame):
+        """(whole frame, crop) registered for `frame` (the same object), or None."""
+        entry = getattr(self, "QA_uncropped", {}).get(id(frame))
+        if entry is None or entry[0] is not frame:
+            return None
+        return entry[1], entry[2]
+
+    def _QA_canvas_of(self, args, kwargs):
+        """
+        Whole frames of an alignment run(reference_frame, input_frame, ...):
+        dict(reference, input, crop) if both frames are registered with the
+        same crop (`QA_uncropped`), else None.
+        """
+        reference_frame = kwargs.get("reference_frame", args[0] if len(args) > 0 else None)
+        input_frame = kwargs.get("input_frame", args[1] if len(args) > 1 else None)
+        reference = self._QA_uncropped_of(reference_frame)
+        inp = self._QA_uncropped_of(input_frame)
+        if reference is None or inp is None or reference[1] != inp[1]:
+            return None
+        return dict(reference=reference[0], input=inp[0], crop=tuple(reference[1]))
+
+    @staticmethod
+    def _QA_canvas_crop(canvas, crop):
+        """`canvas` for frames cut further to `crop` (y0, y1, x0, x1) of its frames."""
+        cy0, _, cx0, _ = canvas["crop"]
+        y0, y1, x0, x1 = crop
+        return dict(canvas, crop=(cy0 + y0, cy0 + y1, cx0 + x0, cx0 + x1))
+
+    def _QA_view(self, reference_frame, input_frame=None, parameters=None):
+        """
+        The frames, alignment and display for a QA plot of frames that may be
+        cropped: the whole frames if they are known (registered with
+        `QA_uncropped`, or the canvas of the alignment in progress if the
+        shape matches), else the frames as given.
+
+        Parameters
+        ----------
+        reference_frame, input_frame : np.2darray
+            The frames the method aligned (`input_frame` may be None).
+        parameters : tuple, optional
+            (tx, ty, rotation_deg) measured on these frames.
+
+        Returns
+        -------
+        reference, input : np.2darray
+            The frames to show.
+        parameters : tuple or None
+            The alignment in the convention of the frames shown.
+        display : geometry.NorthUpDisplay
+            North-up display of the frames shown; positions measured on the
+            given frames go through it unchanged (its offset is the crop).
+        crop : tuple or None
+            (y0, y1, x0, x1) of the given frames in the frames shown, None if
+            they are shown as given.
+        """
+        shape = np.shape(reference_frame)[:2]
+
+        whole, crop = None, None
+        reference = self._QA_uncropped_of(reference_frame)
+        if reference is not None:
+            inp = self._QA_uncropped_of(input_frame) if input_frame is not None else None
+            if input_frame is None or (inp is not None and inp[1] == reference[1]):
+                whole = (reference[0], None if inp is None else inp[0])
+                crop = tuple(reference[1])
+
+        canvas = getattr(self, "_QA_canvas", None)
+        if whole is None and canvas is not None:
+            y0, y1, x0, x1 = canvas["crop"]
+            if shape == (y1 - y0, x1 - x0):
+                whole = (canvas["reference"], canvas["input"] if input_frame is not None else None)
+                crop = tuple(canvas["crop"])
+
+        if whole is None:
+            return reference_frame, input_frame, parameters, self._display(shape), None
+
+        full_shape = np.shape(whole[0])[:2]
+        if parameters is not None:
+            tx, ty, rotation = parameters
+            parameters = tuple(
+                float(v)
+                for v in crop_parameters(tx, ty, rotation, crop, full_shape)
+            )
+
+        display = NorthUpDisplay(
+            full_shape, getattr(self, "display_rotation", 0.0), offset=(crop[2], crop[0])
+        )
+        return whole[0], whole[1], parameters, display, crop
+
+    def _QA_whole_frame(self, frame, role):
+        """
+        (whole frame, display, crop) for one frame, as in `_QA_view`; `role`
+        ("reference" or "input") picks the frame of the canvas of the
+        alignment in progress. (frame, its display, None) if not known.
+        """
+        registered = self._QA_uncropped_of(frame)
+        canvas = getattr(self, "_QA_canvas", None)
+        if registered is not None:
+            whole, crop = registered
+        elif canvas is not None and np.shape(frame)[:2] == (
+            canvas["crop"][1] - canvas["crop"][0],
+            canvas["crop"][3] - canvas["crop"][2],
+        ):
+            whole, crop = canvas[role], canvas["crop"]
+        else:
+            return frame, self._display(np.shape(frame)[:2]), None
+
+        display = NorthUpDisplay(
+            np.shape(whole)[:2], getattr(self, "display_rotation", 0.0),
+            offset=(crop[2], crop[0]),
+        )
+        return whole, display, tuple(crop)
+
+    @staticmethod
+    def _outline_aligned_area(ax, display, crop, frame_shape):
+        """
+        Outline the area that was aligned (the given frames of `_QA_view`) on
+        a QA panel showing the whole frame. Nothing if the frames were not
+        cropped.
+        """
+        if crop is None:
+            return
+        ny, nx = frame_shape[:2]
+        if display.offset.any() or (ny, nx) != tuple(display.shape):
+            ax.add_patch(
+                plt.Polygon(
+                    display.polygon(-0.5, -0.5, nx - 0.5, ny - 0.5),
+                    closed=True,
+                    fill=False,
+                    color="lime",
+                    lw=1.2,
+                    ls="--",
+                )
+            )
+
+    @staticmethod
+    def _embed_in_whole(whole, image, crop):
+        """`whole` with `image` (on the crop (y0, y1, x0, x1)) put in its place."""
+        if crop is None:
+            return image
+        y0, y1, x0, x1 = crop
+        out = np.array(np.ma.filled(np.asanyarray(whole, dtype=float), np.nan), copy=True)
+        out[y0:y1, x0:x1] = image
+        return out
 
     def _save_QA_figure(self, filename, fig=None):
         """
@@ -739,7 +920,16 @@ class AligmentMethod(ABC):
             so the difference images show the remaining flux in MUSE units
             (colour scale symmetric around 0). If None (default), both frames
             are normalised to their maximum.
+
+        The plot shows the whole (uncropped) frames if they are known, with
+        the aligned area outlined (see `_QA_view`).
         """
+
+        # the whole frames, and the alignment converted to them
+        aligned_shape = np.shape(reference_frame)[:2]
+        reference_frame, input_frame, shown_parameters, display, crop = self._QA_view(
+            reference_frame, input_frame, (dx, dy, dtheta)
+        )
 
         if flux_normalisation is not None:
             flux_scale, background = flux_normalisation
@@ -749,13 +939,21 @@ class AligmentMethod(ABC):
             reference_frame = reference_frame / np.nanmax(reference_frame)
             input_frame = input_frame / np.nanmax(input_frame)
 
-        aligned_frame = self.shift_image(input_frame, dx, dy, dtheta)
+        aligned_frame = self.shift_image(input_frame, *shown_parameters)
+
+        # blank where the shifted frame has no data (shift_image fills NaNs
+        # with 0): the blank corners of a whole frame would otherwise show as
+        # a flat level with a bright rim
+        covered = self.shift_image(
+            np.isfinite(np.ma.filled(np.asanyarray(input_frame, dtype=float), np.nan)).astype(float),
+            *shown_parameters,
+        )
+        aligned_frame = np.where(covered > 0.99, aligned_frame, np.nan)
 
         diff_prior = reference_frame - input_frame
         diff_post = reference_frame - aligned_frame
 
         # shown north up (the grid may be rotated to the field)
-        display = self._display(np.shape(reference_frame))
         reference_frame, input_frame, aligned_frame, diff_prior, diff_post = (
             display.image(frame)
             for frame in (
@@ -815,6 +1013,9 @@ class AligmentMethod(ABC):
                 ax.set_title(f"Difference {when} Alignment")
             ax.set_xlabel("X Pixel")
             ax.set_ylabel("Y Pixel")
+
+        for ax in axes[:, :2].ravel():
+            self._outline_aligned_area(ax, display, crop, aligned_shape)
 
         # Third column: overlayed contour maps
         self._plot_contour_overlay(
@@ -1088,6 +1289,9 @@ class AligmentMethod(ABC):
             The largest star-free rectangle (drawn also when it was too small).
         show : bool, optional
             If True, display the plot interactively. Default is False.
+
+        The image panels show the whole (uncropped) frames if they are known,
+        with the frames given here outlined (see `_QA_view`).
         """
         colors = ["tab:red", "tab:orange", "tab:green", "tab:cyan", "tab:pink",
                   "tab:olive", "tab:purple", "tab:brown"]
@@ -1116,24 +1320,34 @@ class AligmentMethod(ABC):
             removed = [s for s in info["sources"] if s["removed"]]
             kept = [s for s in info["sources"] if not s["removed"]]
 
+            # the whole (uncropped) frame, if known: the frames given here are
+            # shown in their place in it, and positions are shifted with the
+            # display (`_QA_view`)
+            whole, display, whole_crop = self._QA_whole_frame(
+                frame, "reference" if row == 0 else "input"
+            )
+            blank = np.full(np.shape(whole), np.nan)
+
             if crop is not None:
                 y0, y1, x0, x1 = crop
                 aligned = np.full(frame.shape, np.nan)
                 aligned[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
                 panels = (
-                    (frame, f"{label}: frame"),
-                    (aligned, f"{label}: aligned area (star-free rectangle)"),
+                    (whole, f"{label}: frame"),
+                    (self._embed_in_whole(blank, aligned, whole_crop),
+                     f"{label}: aligned area (star-free rectangle)"),
                 )
             else:
                 panels = (
-                    (frame, f"{label}: frame"),
-                    (filtered, f"{label}: bright stars smoothed away"),
-                    (frame - filtered + median, f"{label}: removed light (frame - smoothed)"),
+                    (whole, f"{label}: frame"),
+                    (self._embed_in_whole(whole, filtered, whole_crop),
+                     f"{label}: bright stars smoothed away"),
+                    (self._embed_in_whole(blank, frame - filtered + median, whole_crop),
+                     f"{label}: removed light (frame - smoothed)"),
                 )
 
             # shown north up (the grid may be rotated to the field): images,
             # star positions and the rectangle go through the same transform
-            display = self._display(frame.shape)
 
             def shown_xy(x, y):
                 """Display position of the grid position (x, y)."""
@@ -1151,6 +1365,7 @@ class AligmentMethod(ABC):
                 ax.set_title(title)
                 ax.set_xlabel("X Pixel")
                 ax.set_ylabel("Y Pixel")
+                self._outline_aligned_area(ax, display, whole_crop, frame.shape)
 
                 for k, source in enumerate(removed):
                     ax.add_patch(
@@ -1313,7 +1528,16 @@ class AligmentMethod(ABC):
 
         show: bool, optional
             If True, display the plot interactively. Default is False.
+
+        The plot shows the whole (uncropped) frames if they are known, with
+        the aligned area outlined (see `_QA_view`).
         """
+
+        # the whole frames
+        aligned_shape = np.shape(reference_frame)[:2]
+        reference_frame, input_frame, _, display, crop = self._QA_view(
+            reference_frame, input_frame
+        )
 
         # masked arrays are not supported by the nan-functions below (e.g.
         # np.nanpercentile ignores the mask and can crash), so masked pixels
@@ -1332,7 +1556,6 @@ class AligmentMethod(ABC):
         diff_prior = reference_frame - input_frame
 
         # shown north up (the grid may be rotated to the field)
-        display = self._display(reference_frame.shape)
         reference_frame, input_frame, diff_prior = (
             display.image(frame) for frame in (reference_frame, input_frame, diff_prior)
         )
@@ -1392,6 +1615,9 @@ class AligmentMethod(ABC):
         axes[1, 2].set_title("Contours on Reference Image")
         axes[1, 2].set_xlabel("X Pixel")
         axes[1, 2].set_ylabel("Y Pixel")
+
+        for ax in (axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1], axes[1, 2]):
+            self._outline_aligned_area(ax, display, crop, aligned_shape)
 
         for ax in axes.ravel():
             ax.set_aspect("equal")
@@ -3735,8 +3961,13 @@ class PointSources(AligmentMethod):
 
         bad_mask = ~good_mask
 
-        # all panels north up (the grid may be rotated, see geometry.NorthUpDisplay)
-        display = self._display(np.shape(reference_frame)[:2])
+        # all panels north up (the grid may be rotated, see geometry.NorthUpDisplay),
+        # on the whole (uncropped) frames if known (`_QA_view`): the source
+        # positions are shifted by the display
+        aligned_shape = np.shape(reference_frame)[:2]
+        reference_frame, input_frame, _, display, crop = self._QA_view(
+            reference_frame, input_frame
+        )
         shown_source = display.points(source_list)
         shown_target = display.points(target_list)
 
@@ -3761,6 +3992,7 @@ class PointSources(AligmentMethod):
             ax.set_title(title)
             ax.set_xlabel("x [px]")
             ax.set_ylabel("y [px]")
+            self._outline_aligned_area(ax, display, crop, aligned_shape)
 
         def _mark(ax, positions):
             """Mark the accepted (and rejected) sources at `positions` on `ax`."""
@@ -3808,7 +4040,7 @@ class PointSources(AligmentMethod):
 
         # few, sparse arrows: the longest ones about 12% of the frame size,
         # drawn thicker than the dense flow fields, with a dot at their base
-        frame_size = max(np.shape(reference_frame)[:2])
+        frame_size = max(aligned_shape)
         spacing = 0.08 * frame_size
 
         # ---- 3) measured displacement -------------------------------------
@@ -8167,8 +8399,10 @@ class OpticalFlow(AligmentMethod):
         ax_flow, ax_model, ax_res, ax_scatter = axes.ravel()
 
         # shown north up (the grid may be rotated to the field): the frame,
-        # the arrow positions and the vectors go through the same transform
-        display = self._display(np.shape(reference_frame))
+        # the arrow positions and the vectors go through the same transform;
+        # on the whole (uncropped) frame if known (`_QA_view`)
+        aligned_shape = np.shape(reference_frame)[:2]
+        reference_frame, _, _, display, crop = self._QA_view(reference_frame)
         shown_reference = display.image(reference_frame)
 
         vmin, vmax = np.nanpercentile(shown_reference, [5, 95])
@@ -8186,6 +8420,7 @@ class OpticalFlow(AligmentMethod):
             )
             ax.set_xlabel("x [px]")
             ax.set_ylabel("y [px]")
+            self._outline_aligned_area(ax, display, crop, aligned_shape)
 
         # ---- 1) measured flow -------------------------------------------
         good = finite if inliers is None else finite & inliers

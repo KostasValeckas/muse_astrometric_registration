@@ -259,12 +259,13 @@ The stars are found the same way for all methods:
    band-pass filters. Structure under the star is lost.
 
 Only the frames the methods align are changed: the flux normalisation and the final
-difference images use the original frames (the difference images that the methods
-save during an alignment show the cropped or smoothed frames). Every alignment with
+difference images use the original frames. Like all QA plots (see :ref:`QA plots
+<qa_plots>`), the plots that the methods save during an alignment show the whole
+frame of the common grid, with the aligned area outlined. Every alignment with
 a star gets a QA plot ``bright_stars_*.webp`` (also when the alignment fails): for
 both frames the frame with the stars (circles: radius), the kept candidates
 (crosses) and the star-free rectangle (green; dashed if it was too small), the
-aligned area (crop) or the smoothed frame and the removed light, and the radial
+aligned area alone (crop) or the smoothed frame, the removed light, and the radial
 profiles of the stars: the data as the median per 1 px radius bin (markers, with the
 16 - 84 % spread as a band; grey squares: saturated core, not fitted), the fitted
 profile as a white line with a halo in the star colour, the removal radius (dashed)

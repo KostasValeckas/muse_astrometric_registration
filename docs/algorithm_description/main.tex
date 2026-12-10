@@ -1,0 +1,301 @@
+% Algorithmic description of the MUSE astrometric registration pipeline.
+% Draft. Build with:  latexmk -pdf main.tex   (figures are read from ../pictures/)
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+\usepackage[hidelinks]{hyperref}
+\usepackage{float}
+
+\graphicspath{{../pictures/}}
+
+% references: entries in references.bib, cited with \cite{key}
+\bibliographystyle{unsrt}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\vect}[1]{\mathbf{#1}}
+
+\title{MUSE astrometric registration pipeline:\\ algorithm description}
+\author{Kostas Valeckas}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+  Code: \url{https://github.com/KostasValeckas/muse_astrometric_registration}\\
+  Documentation: \url{https://muse-astrometric-registration.readthedocs.io}
+\end{center}
+
+\section{Introduction}
+\label{sec:Introduction}
+
+The pipeline aligns images from MUSE to a reference image with a calibrated WCS, by finding the
+translation and rotation between the two. This is hard to automate, as the images often differ in more than their position (PSF, depth and noise),
+and many of them record mostly extended structure with few or no stars to match. This document describes the algorithms that the pipeline
+uses: how several alignment methods are combined (section \ref{sec:Hybrid nature}), the methods themselves (sections
+\ref{sec:DFT-based image alignment}--\ref{sec:Point Sources}) and how the rotation is found (section \ref{sec:Angle Scan}).
+
+\section{Hybrid nature and composing alignments from dithers}
+\label{sec:Hybrid nature}
+
+The development of the pipeline started with a month-long research stretch to find a proper alignment algorithm, with the conclusion that no
+single alignment method works for all MUSE data. The pipeline therefore runs three methods, which
+fail for different reasons, and combines them. By default, these are:
+\begin{itemize}
+  \item \textbf{Primary:} DFT-based alignment (section \ref{sec:DFT-based image alignment}), the most precise method, but also the slowest.
+  \item \textbf{Secondary:} Optical Flow (section \ref{sec:Optical Flow}).
+  \item \textbf{Tertiary:} Point Sources (section \ref{sec:Point Sources}).
+\end{itemize}
+The secondary and tertiary methods run first, and their results are used as initial guesses for the primary, for the sake of
+stabilising the method (see section \ref{sec:Automating filter-bandpass search}).\\
+\\
+As described in the sections below, several of the pipeline methods struggle with stability. To mitigate this, the pipeline uses a \textbf{round trip}: every alignment is measured in both directions, exposure to reference and
+reference to exposure, and a test point is moved with the first and then with the second. For a perfect alignment the point returns to where it
+started. If it misses by at most \SI{0.1}{px}, the alignment is good, up to \SI{1}{px} it is sub-optimal, and beyond that it has failed.
+The reported result is the mean of the two directions, and the error is half the difference between them.
+
+\subsection{Composing alignments from dithers}
+\label{sec:Composing alignments from dithers}
+
+The dithers of a pointing are usually easier to align with each other
+than with the reference. This is used to recover exposures where the alignment to the reference did not succeed. Every
+alignment is a rotation and a translation, which can be written as a matrix $\vect{T}$, and alignments are chained by multiplying the
+matrices. If dither 3 cannot be aligned to the reference $R$, but the alignments in figure \ref{fig:composition} are known, then
+\begin{equation}
+  \vect{T}_{3 \to R} = \vect{T}_{1 \to R} \, \vect{T}_{4 \to 1} \, \vect{T}_{3 \to 4} ,
+\end{equation}
+where the rightmost alignment is applied first. The shortest available chain is used, and every link in it has to pass the round trip described above. A
+whole pointing can thereby be recovered from just one dither that aligns to the reference, as long as the others are linked to it. The price is precision, as the
+errors of all links are added in quadrature.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.5\textwidth]{dither_composition_example.png}
+  \caption{Recovering the alignment of dither 3 to the reference (dashed) through dithers 4 and 1.}
+  \label{fig:composition}
+\end{figure}
+
+\subsection{Object-oriented design}
+\label{sec:Object-oriented design}
+
+The overall pipeline structure and the round trip and composition logic are implemented in an object-oriented design, where all alignment
+methods share the same interface. This means that the alignment methods can also run stand-alone, and that the order of the methods in the
+hybrid pipeline (which one is primary, secondary and tertiary) can be changed without any changes to the pipeline code.\\
+\\
+The sections below describe the alignment methods individually.
+
+% ---------------------------------------------------------------------------
+\section{DFT-based image alignment}
+\label{sec:DFT-based image alignment}
+
+DFT-based image alignment, as described in \cite{GuizarSicairos2008}, is a high-precision
+adaptation of the more conventional FFT-based image alignment algorithm described by \cite{Reddy1996},
+that increases the native whole-pixel precision of the FFT-based approach to sub-pixel precision. In the code and the plots of the pipeline,
+the method is called \code{FFT}.\\
+\\
+The core idea behind this approach is that a series of Fourier transforms and a correlation of
+two images will show the translation offset between them as a peak in the cross-correlation surface.
+Similarly, rotation (and scaling) can also be recovered if the same algorithm is applied to the power spectra of the images in log-polar space
+(see section \ref{sec:Angle Scan} for how the rotation is handled in the pipeline).
+
+\subsection{Challenge in automating DFT-based algorithms}
+\label{sec:Challenge in automating DFT-based algorithms}
+
+DFT-based image alignment is a powerful and precise technique, as it can reach milli-pixel precision
+when tested on fabricated offsets, even for images that record only extended structure. The issue, however, is
+that any dissimilarities between the images that are caused by anything other than scaling, rotation and translation
+(such as PSF differences, resampling artifacts, noise and the like) also show up on the correlation surface, often
+overpowering the signal from the actual offset, and therefore the images need to be filtered, as shown in figure \ref{fig:phase_offset}.
+The filtering bandpass that leaves behind only the correct result, while suppressing all unwanted signal, differs for every alignment --
+\textbf{this makes automating DFT-based algorithms extremely challenging}. The sections below describe how automation is achieved in the
+pipeline using novel approaches.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=\linewidth]{phase_offset.png}
+    \caption{Correlation surface of two images with different PSFs, with filtering (left) and without (right). The red line marks the true
+    offset. Without filtering, the signal from the offset is drowned out by the PSF difference; with filtering, it is recovered.}
+    \label{fig:phase_offset}
+\end{figure}
+
+
+\subsection{Automating filter-bandpass search}
+\label{sec:Automating filter-bandpass search}
+
+The images are filtered with a difference of Gaussians,
+\begin{equation}
+  I_\sigma = G_\sigma * I - G_{1.6\sigma} * I ,
+\end{equation}
+where $G_\sigma$ is a Gaussian kernel of width $\sigma$. Since the ratio between the two widths is fixed, the bandpass is
+controlled by $\sigma$ alone: a small $\sigma$ keeps fine structure, a large $\sigma$ keeps coarse structure.
+The search for the right bandpass is thereby reduced to a search in one parameter.\\
+\\
+The pipeline steps through 126 logarithmically spaced values from $\sigma = \SI{0.6}{px}$ to \SI{16}{px}, starting with the finest.
+If there is an initial guess from the other methods (section \ref{sec:Hybrid nature}), the peak is only searched for within \SI{1}{px} of it.
+At each step the translation is measured and either accepted or rejected, using the tests in section
+\ref{sec:Using artificial offsets to compare peak shape and amplitude}. The search stops when three consecutive values of
+$\sigma$ are accepted and their translations agree within \SI{0.1}{px} in both $x$ and $y$. The result is the mean of the three.\\
+\\
+Figure \ref{fig:band_search} shows an example. The finest bands give a $t_x$ that is off by up to \SI{0.3}{px}, and they are
+all rejected. As $\sigma$ grows, the estimate levels out, the first band is accepted at $\sigma \approx \SI{1.25}{px}$,
+and the search stops at $\sigma = \SI{1.50}{px}$, after 36 of the 126 steps.
+The accepted bands just before the circled ones also agree, but do not all reach the preferred amplitude described in section
+\ref{sec:Using artificial offsets to compare peak shape and amplitude}, so the search continues past them.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.6\textwidth]{algorithm_band_search.png}
+  \caption{An example of the bandpass search, at zero rotation. Each point is the translation measured
+  with one value of $\sigma$. Grey crosses are rejected, blue points are accepted, and the red circles mark the three
+  that give the result, $(-6.306, -1.219)$ px.}
+  \label{fig:band_search}
+\end{figure}
+
+\subsection{Using artificial offsets to compare peak shape and amplitude}
+\label{sec:Using artificial offsets to compare peak shape and amplitude}
+
+A correlation surface always has a highest point, so a peak alone does not show that the images are matched. To know what
+a correct peak should look like for the given image and bandpass, the pipeline makes one: the filtered image is shifted by a known,
+artificial offset $\vect{c} = (10.2, 10.2)$ px and correlated with two images:
+\begin{itemize}
+  \item \textbf{Control:} the same image, unshifted. The peak must be at $\vect{c}$, and its shape and amplitude are those of a
+  perfect match.
+  \item \textbf{Main:} the reference image. The peak is at $\vect{c}$ plus the real offset between the images.
+\end{itemize}
+The translation is the difference between the two measured peak positions,
+\begin{equation}
+  \vect{t} = -(\vect{p}_\mathrm{main} - \vect{p}_\mathrm{control}) ,
+\end{equation}
+so that errors common to both measurements cancel. The artificial offset also moves the peaks away from zero lag, where
+artifacts that are fixed to the image frame show up.\\
+\\
+A value of $\sigma$ is accepted only if the main peak resembles the control peak. The main tests are:
+\begin{itemize}
+  \item \textbf{Position:} the control peak recovers $\vect{c}$ within \SI{0.05}{px}.
+  \item \textbf{Amplitude:} the signal-to-noise ratio (SNR) of the main peak, i.e.\ its height above the median of the surface
+  divided by the scatter of the surface, is at least 0.8 of the control SNR. The reference is also correlated with a shifted copy
+  of itself, and the weaker of the two controls is used, as a match cannot be expected to be better than the poorer image allows.
+  Three agreeing bands that all reach 0.9 are preferred; if there are none, the first three above 0.8 are used and the result is flagged
+  as sub-optimal.
+  \item \textbf{Shape:} an elliptical Gaussian is fitted to both peaks, and their widths may differ by at most a factor of 1.5 in any
+  direction.
+\end{itemize}
+Figure \ref{fig:artificial_offset} shows the two peaks for the last step of the search in figure \ref{fig:band_search}.
+The control peak is found at the artificial offset, and the main peak at about $(16.5, 11.4)$ px, which gives the translation
+$(-6.3, -1.2)$ px. The main peak reaches 0.94 of the control SNR (88.6 against 94.4), and the widths differ by at most
+\SI{14}{\percent}, so the band is accepted.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{algorithm_artificial_offset.png}
+  \caption{Main and control peaks at $\sigma = \SI{1.50}{px}$, for the same example as in figure \ref{fig:band_search}.
+  Left: the main (top) and control (bottom) correlation peaks. Middle: cuts through the main peak, with the artificial offset as a
+  dotted line. Right: the fitted shapes of the two peaks, centred on each other.}
+  \label{fig:artificial_offset}
+\end{figure}
+
+\subsection{Empirical nature of the convergence criteria}
+\label{sec:Empirical nature of the convergence criteria}
+
+The convergence criteria described above, especially those based on the height and shape of the correlation peak, and using an artificial offset for comparison, rely heavily on
+empirical observation and a somewhat vague suggestion from \cite{Reddy1996} that the peak shape could be studied with the purpose of estimating
+the quality of the alignment. Inspecting the results of roughly 700 alignments in preliminary testing shows sound correctness, but this conclusion is
+driven by empirical observations, and not theoretical predictions.
+
+\section{Optical Flow}
+\label{sec:Optical Flow}
+
+Optical flow estimates a displacement for every pixel, i.e.\ where each part of the reference is found in the exposure. The
+implementation is based on \code{spacepylot} \cite{spacepylot}, from which the pipeline uses:
+\begin{itemize}
+  \item the preparation of the images: histogram equalisation, a difference-of-Gaussians filter and removal of the image borders;
+  \item the computation of the flow field, with the TV-L1 algorithm;
+  \item the sampling of the flow field on a regular grid of vectors.
+\end{itemize}
+The rest is done by the pipeline itself:
+\begin{itemize}
+  \item \textbf{Scaling:} the filtered images are scaled to unit standard deviation. Without this, the flow of smooth fields can stay at zero.
+  \item \textbf{Fit:} one rotation and translation is fitted to all the vectors. RANSAC finds a first set of vectors that agree with each other,
+  and the fit is then repeated with least squares, rejecting outliers beyond three standard deviations (at most \SI{1}{px}) until the set no longer changes.
+  \item \textbf{Errors:} the method's own errors are estimated by repeating the fit on randomly drawn tiles of the image, since neighbouring vectors are not independent.
+  \item \textbf{Control:} as for the DFT-based method (section \ref{sec:Using artificial offsets to compare peak shape and amplitude}), an artificial
+  offset is used. The aligned image is shifted by a known
+  $(1.7, -2.3)$ px, and the alignment fails if the flow does not recover the shift within \SI{1}{px}. This catches cases where the flow does not follow
+  the image at all, which the round trip (section \ref{sec:Hybrid nature}) cannot see.
+\end{itemize}
+Figure \ref{fig:flow_field} shows the QA plot that is made for every alignment.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.7\textwidth]{algorithm_flow_field.png}
+  \caption{An example of the Optical Flow QA plot. Top: the measured flow (left) and the fitted
+  rotation and translation (right), with rejected vectors in red. Bottom: what is left when the fit is subtracted, in the image (left) and
+  as a scatter plot with the rejection threshold (right). 2565 of the 3249 vectors are used.}
+  \label{fig:flow_field}
+\end{figure}
+
+\section{Point Sources}
+\label{sec:Point Sources}
+
+Point Sources is a fallback for when the two other methods do not succeed. Stars and other compact sources are detected in both images and matched with
+\code{astroalign} \cite{astroalign}, and a rotation and translation is fitted to the matched pairs. With fewer than five sources only the
+translation is fitted, and the result is always marked as sub-optimal.
+
+\section{Angle Scan}
+\label{sec:Angle Scan}
+
+All of the methods can estimate the rotation on their own, but these native estimates are \textbf{unstable}.
+For the DFT-based method, the angle depends on the bandpass, as shown in figure \ref{fig:direct_rotation}. For Optical Flow and Point Sources
+(sections \ref{sec:Optical Flow} and \ref{sec:Point Sources}), a single fit is made for both rotation and translation, and even a few bad points can
+influence the angle severely enough to corrupt the results (an error of \ang{0.1} introduces an error of about \SI{0.35}{px} in displacement
+\SI{200}{px} away from the centre).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.5\textwidth]{algorithm_direct_rotation.png}
+  \caption{Native rotation estimate of the DFT-based method (in degrees) as a function of the bandpass $\sigma$, for the same
+  example as in figure \ref{fig:flow_field}. The dashed line marks the $\sigma$ with the strongest peak, which gives \ang{0.33}.
+  The fluctuations, even for seemingly stable bandpass values, are about ~0.5 degrees.}
+  \label{fig:direct_rotation}
+\end{figure}
+
+\noindent The pure translation, on the other hand, is measured better as the degeneracy with rotation is removed, and
+converges strongly at any fixed angle close to the right one. The angle scan makes use of this, and turns the rotation into
+a search in one parameter, as was done for the bandpass in section \ref{sec:Automating filter-bandpass search}. For every trial angle:
+\begin{enumerate}
+  \item the exposure is rotated by the angle;
+  \item the translation is measured with the chosen method, and applied;
+  \item the result is blurred slightly, scaled to the flux of the reference and compared to it, using the mean absolute difference in a
+  central window.
+\end{enumerate}
+The right angle is the one with the smallest difference. It is found in two steps. A ternary search between \ang{-1} and \ang{1}
+first finds the rough minimum, and 25 angles within \ang{0.15} of it are then scanned. The translation should change smoothly with the angle, so
+a straight line is fitted to the measured translations and used in the comparison instead of the individual values, which removes most of the
+noise. Finally, a curve (a parabola or a hyperbola, whichever describes the points best) is fitted to the differences. Its minimum is the
+rotation, and the translation is read from the straight line at that angle. Figure \ref{fig:angle_scan} shows an example.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{algorithm_angle_scan.png}
+  \caption{Angle scan with the DFT-based method, for the same example as in figure \ref{fig:direct_rotation}. Left: the whole scan. Middle: the fine scan with
+  the fitted curve and its minimum. Right: the translation at every angle, with the fitted straight lines and the final values (stars).}
+  \label{fig:angle_scan}
+\end{figure}
+
+\noindent It is worth mentioning that the correctness of this method is based on empirical observations (as with the DFT-based method, see section
+\ref{sec:Empirical nature of the convergence criteria}), and rests on the assumption that minimising the difference image means improving the
+alignment.
+
+\bibliography{references}
+
+\end{document}
