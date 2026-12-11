@@ -7,13 +7,15 @@ Manuel Guizar-Sicairos, Samuel~T. Thurman, and James~R. Fienup.
 
 \bibitem{Reddy1996}
 B.~S. Reddy and B.~N. Chatterji.
-\newblock An {FFT}-based technique for translation, rotation, and scale-invariant image registration.
+\newblock An {FFT}-based technique for translation, rotation, and
+  scale-invariant image registration.
 \newblock {\em IEEE Transactions on Image Processing}, 5(8):1266--1271, 1996.
 
 \bibitem{spacepylot}
 Elizabeth Watkins and Eric Emsellem.
 \newblock spacepylot.
-\newblock Python package, fork used in the pipeline: \url{https://github.com/KostasValeckas/spacepylot}.
+\newblock Python package, fork used in the pipeline:
+  \url{https://github.com/KostasValeckas/spacepylot}.
 
 \bibitem{astroalign}
 M.~Beroiz, J.~B. Cabral, and B.~Sanchez.

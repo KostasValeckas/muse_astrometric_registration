@@ -40,9 +40,11 @@
 \label{sec:Introduction}
 
 The pipeline aligns images from MUSE to a reference image with a calibrated WCS, by finding the
-translation and rotation between the two. This is hard to automate, as the images often differ in more than their position (PSF, depth and noise),
+translation and rotation between the two. It works on 2D images: the broad-band images that the MUSE data reduction makes from
+every cube (e.g.\ in the R band), not on the cubes themselves. This is hard to automate, as the images often differ in more than their position (PSF, depth and noise),
 and many of them record mostly extended structure with few or no stars to match. This document describes the algorithms that the pipeline
-uses: how several alignment methods are combined (section \ref{sec:Hybrid nature}), the methods themselves (sections
+uses: how several alignment methods are combined, with the faster methods bringing the images within about a pixel and the most precise
+method refining the result in a search restricted to that pixel (section \ref{sec:Hybrid nature}), the methods themselves (sections
 \ref{sec:DFT-based image alignment}--\ref{sec:Point Sources}) and how the rotation is found (section \ref{sec:Angle Scan}).
 
 \section{Hybrid nature and composing alignments from dithers}
@@ -136,7 +138,14 @@ The images are filtered with a difference of Gaussians,
 \begin{equation}
   I_\sigma = G_\sigma * I - G_{1.6\sigma} * I ,
 \end{equation}
-where $G_\sigma$ is a Gaussian kernel of width $\sigma$. Since the ratio between the two widths is fixed, the bandpass is
+where $G_\sigma$ is a Gaussian kernel of width $\sigma$. In Fourier space, this multiplies the spectrum of the image by
+\begin{equation}
+  H_\sigma(f) = e^{-2\pi^2 \sigma^2 f^2} - e^{-2\pi^2 (1.6\sigma)^2 f^2} ,
+\end{equation}
+which is zero at $f = 0$ and falls off towards high spatial frequencies $f$: a ring around intermediate frequencies, that
+suppresses both the large-scale light and the noise. The edges of the ring are soft on purpose, as a ring with sharp edges
+corresponds to an oscillating (Jinc-like) kernel in the image domain, which adds side peaks to the correlation surface.
+Since the ratio between the two widths is fixed, the bandpass is
 controlled by $\sigma$ alone: a small $\sigma$ keeps fine structure, a large $\sigma$ keeps coarse structure.
 The search for the right bandpass is thereby reduced to a search in one parameter.\\
 \\
@@ -179,16 +188,18 @@ The translation is the difference between the two measured peak positions,
 so that errors common to both measurements cancel. The artificial offset also moves the peaks away from zero lag, where
 artifacts that are fixed to the image frame show up.\\
 \\
+Both peak positions are found in the same way, by maximising the correlation continuously around its highest pixel.
 A value of $\sigma$ is accepted only if the main peak resembles the control peak. The main tests are:
 \begin{itemize}
-  \item \textbf{Position:} the control peak recovers $\vect{c}$ within \SI{0.05}{px}.
+  \item \textbf{Position:} the control peak recovers $\vect{c}$ within \SI{0.05}{px}. As the control is an exact shifted copy, its
+  peak must be at $\vect{c}$; a miss shows that sub-pixel positions cannot be trusted at this $\sigma$. The main peak is not required to be at any particular position.
   \item \textbf{Amplitude:} the signal-to-noise ratio (SNR) of the main peak, i.e.\ its height above the median of the surface
   divided by the scatter of the surface, is at least 0.8 of the control SNR. The reference is also correlated with a shifted copy
   of itself, and the weaker of the two controls is used, as a match cannot be expected to be better than the poorer image allows.
   Three agreeing bands that all reach 0.9 are preferred; if there are none, the first three above 0.8 are used and the result is flagged
   as sub-optimal.
   \item \textbf{Shape:} an elliptical Gaussian is fitted to both peaks, and their widths may differ by at most a factor of 1.5 in any
-  direction.
+  direction. The fits are only used to compare the widths, not to find the positions.
 \end{itemize}
 Figure \ref{fig:artificial_offset} shows the two peaks for the last step of the search in figure \ref{fig:band_search}.
 The control peak is found at the artificial offset, and the main peak at about $(16.5, 11.4)$ px, which gives the translation

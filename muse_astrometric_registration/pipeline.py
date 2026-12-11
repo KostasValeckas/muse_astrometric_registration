@@ -2883,6 +2883,24 @@ class AlignmentPipeline:
     # Flux scaling of the reference (scale_ref)
     # ------------------------------------------------------------------
 
+    def _QA_plot_safely(self, description, plot, *args, **kwargs):
+        """
+        Make a QA plot, `plot(*args, **kwargs)`, without risking the results:
+        if it fails, the error is logged and None is returned, and the
+        pointing goes on (an error would otherwise write all its exposures as
+        failed, see `_run`).
+        """
+
+        try:
+            return plot(*args, **kwargs)
+        except Exception:
+            self.logger.exception(
+                f"Could not make {description}; the alignment results are not "
+                f"affected."
+            )
+            plt.close("all")
+            return None
+
     def _fit_flux_normalisation(
         self, pointing, i, reference_frame, dither_frame, parameters
     ):
@@ -3490,7 +3508,9 @@ class AlignmentPipeline:
                 )
 
                 # one-page QA report; the grid size follows the number of dithers
-                self._plot_combined_report(
+                self._QA_plot_safely(
+                    f"the QA report of pointing {pointing}",
+                    self._plot_combined_report,
                     pointing,
                     dither_frames,
                     dither_frame_arrays,
@@ -3613,7 +3633,10 @@ class AlignmentPipeline:
                             / f"difference_image_{image_obs_name}_{self.aligner.name}.{QA_EXTENSION}"
                         )
 
-                        final_image = self._plot_final_difference_image(
+                        final_image = self._QA_plot_safely(
+                            f"the final difference image of pointing {pointing}, "
+                            f"dither {i+1}",
+                            self._plot_final_difference_image,
                             pointing,
                             i,
                             reprojected_reference_frame,

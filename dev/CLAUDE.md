@@ -165,6 +165,12 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
 
 ## Invariants that are easy to break
 
+- **QA plots never cost results**: an exception in the pointing loop of
+  `AlignmentPipeline._run` writes all exposures of the pointing as failed, so
+  QA plots made there go through `_QA_plot_safely` (logs the error, returns
+  None). `IO.save_QA_plot` lowers the dpi of figures beyond the WebP limit
+  (`WEBP_MAX_PIXELS`, 16383 px): the report of NGC3221 field D (40 dithers)
+  crashed on it after 4.5 h of FFT (Dec 2026).
 - **`run()` contract**: every method returns
   `((tx, ty), rotation, (tx_err, ty_err), rotation_err, success)`, or
   `self.FAILED_RETURN`. The pipeline creates methods as

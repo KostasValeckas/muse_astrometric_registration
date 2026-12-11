@@ -189,6 +189,10 @@ def make_table_entry(
 QA_EXTENSION = "webp"
 QA_WEBP_QUALITY = 90
 
+# largest width / height of a WebP image (pixels); larger QA figures (e.g. the
+# report of a pointing with many dithers) are saved with a lower dpi
+WEBP_MAX_PIXELS = 16383
+
 
 def save_QA_plot(fig, target, **savefig_kwargs):
     """
@@ -201,8 +205,17 @@ def save_QA_plot(fig, target, **savefig_kwargs):
     target : str, pathlib.Path or file object
         Where to write it (file names end in ``.{QA_EXTENSION}``).
     **savefig_kwargs
-        Passed on to ``Figure.savefig`` (e.g. dpi, bbox_inches).
+        Passed on to ``Figure.savefig`` (e.g. dpi, bbox_inches). If the
+        figure would be larger than WebP allows (`WEBP_MAX_PIXELS`), the dpi
+        is lowered so that it fits.
     """
+    dpi = savefig_kwargs.get("dpi", fig.dpi)
+    if isinstance(dpi, (int, float)):
+        # 5 % margin: a tight bounding box can reach a little beyond the figure
+        max_dpi = 0.95 * WEBP_MAX_PIXELS / max(fig.get_size_inches())
+        if dpi > max_dpi:
+            savefig_kwargs["dpi"] = int(max_dpi)
+
     fig.savefig(
         target,
         format=QA_EXTENSION,
