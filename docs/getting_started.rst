@@ -7,7 +7,8 @@ Getting started
     The easiest way to get started, and to test the pipeline on your own machine,
     is the :ref:`worked example <worked_example>`. It runs on a small dataset that
     is shipped with the repository (NGC1365, one pointing with 4 dithers), so
-    nothing has to be downloaded or prepared. From the repository root:
+    nothing has to be prepared. The data are not part of the pip package:
+    :ref:`get the repository <get_code>` first, then run from its root:
 
     .. code-block:: bash
 
@@ -23,7 +24,7 @@ For your own data, a run of the pipeline needs three things:
 #. A directory with the MUSE images to align (``IMAGE_FOV_...fits``).
 #. A reference image (FITS, with calibrated WCS).
 #. A :ref:`configuration file <conf>` that lists the exposures per pointing.
-   It can be made with ``dev/sorter.py``.
+   It can be made with ``dev/sorter.py`` (in the :ref:`repository <get_code>`).
 
 With these, the recommended way to run is the :ref:`hybrid run <hybrid>`:
 

@@ -4,15 +4,18 @@ Installation
 ~~~~~~~~~~~~~~
 
 .. note::
-    The software has been tested on Python 3.12.
+    The software has been tested on Python 3.12 and 3.13.
 
-The software is installed with pip and run with commands in a terminal. The
-installation process consists of the following steps:
+The software is installed with pip from
+`PyPI <https://pypi.org/project/musealign/>`_ and run with commands in a terminal.
+The installation process consists of the following steps:
 
 1. :ref:`Create a clean Python environment <venv>` (**optional - but strongly
    recommended**).
-2. :ref:`Get the code <get_code>`.
-3. :ref:`Install the software <install_package>`.
+2. :ref:`Install the software <install_package>`.
+3. :ref:`Get the repository <get_code>` (**optional**: needed for the
+   :ref:`worked example <worked_example>` data and the helper scripts in ``dev/``,
+   such as the :ref:`configuration file sorter <sorter>`).
 
 We provide both a quick guide for experienced Python users and a more detailed
 guide for users who are new to Python environments.
@@ -21,13 +24,18 @@ Quick guide for experienced Python users
 -----------------------------------------
 
 1. Create and activate a new Python 3.12 environment.
-2. Clone the repository and install the software from the repository root:
+2. Install the software:
+
+.. code-block:: bash
+
+    pip install musealign
+
+3. Optionally, clone the repository for the worked example data and the helper
+   scripts in ``dev/``:
 
 .. code-block:: bash
 
     git clone https://github.com/KostasValeckas/musealign.git
-    cd musealign
-    pip install .
 
 
 Detailed guide for users new to Python environments
@@ -128,30 +136,16 @@ For Windows:
 where ``muse_registration\Scripts`` is the path to the activate scripts in the
 environment.
 
-.. _get_code:
-
-2. Get the code
-===============
-
-Clone the repository:
-
-.. code-block:: bash
-
-    git clone https://github.com/KostasValeckas/musealign.git
-
-
 .. _install_package:
 
-3. Install the software
+2. Install the software
 =======================
 
-With your environment activated, go to the repository root (the directory with
-the file ``setup.cfg`` in it) and install the software with pip:
+With your environment activated, install the software with pip:
 
 .. code-block:: bash
 
-    cd musealign
-    pip install .
+    pip install musealign
 
 This installs the package ``musealign`` with its dependencies,
 and the commands:
@@ -168,5 +162,42 @@ running:
     musealign-single --help
 
 If the installation worked, this prints the usage of the
-:ref:`single method run <run>`. Continue with :ref:`getting started
-<getting_started>`.
+:ref:`single method run <run>`.
+
+To update to the newest version later, run:
+
+.. code-block:: bash
+
+    pip install --upgrade musealign
+
+.. _get_code:
+
+3. Get the repository (optional)
+================================
+
+The pip package contains only the software. The data of the
+:ref:`worked example <worked_example>` and the helper scripts in ``dev/`` (such as
+the :ref:`configuration file sorter <sorter>`) are only in the
+`repository <https://github.com/KostasValeckas/musealign>`_. To get them, clone it:
+
+.. code-block:: bash
+
+    git clone https://github.com/KostasValeckas/musealign.git
+
+or download it as a ZIP file from the repository page (**Code** -> **Download
+ZIP**). Continue with :ref:`getting started <getting_started>`.
+
+Installing from the repository
+==============================
+
+To install the newest (unreleased) version, or to change the code, install the
+software from the repository root (the directory with the file ``setup.cfg`` in
+it) instead of from PyPI:
+
+.. code-block:: bash
+
+    cd musealign
+    pip install -e .
+
+The ``-e`` (editable) option makes changes to the code take effect without
+installing again. See :ref:`development <developer>` for more.

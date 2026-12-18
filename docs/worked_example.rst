@@ -4,7 +4,8 @@ Worked example
 ==============
 
 This page runs the :ref:`hybrid run <hybrid>` on a small dataset that is shipped
-with the repository, and goes through its output.
+with the repository, and goes through its output. The data are not part of the
+pip package: :ref:`get the repository <get_code>` first.
 
 The data
 --------
