@@ -1,11 +1,11 @@
-# muse_astrometric_registration
+# musealign
 
-**Documentation: https://muse-astrometric-registration.readthedocs.io**
+**Documentation: https://musealign.readthedocs.io**
 
 > **Open beta:** the software is still being tested, so results and interfaces may
-> change. See the [known limitations](https://muse-astrometric-registration.readthedocs.io/en/latest/known_limitations.html).
+> change. See the [known limitations](https://musealign.readthedocs.io/en/latest/known_limitations.html).
 
-muse_astrometric_registration is a Python pipeline for the astrometric registration
+musealign is a Python pipeline for the astrometric registration
 of astronomical images, currently configured for MUSE frames. Every exposure is
 aligned to a reference image, and the result is an output table with RA / Dec
 offsets, rotation angles (and optionally flux normalisations) per exposure, together
@@ -24,7 +24,7 @@ The code is developed under the ESO SSDF1-26C project.
 
 Installation, a worked example with data shipped in this repository, and the full
 description of the pipeline are in the
-[documentation](https://muse-astrometric-registration.readthedocs.io).
+[documentation](https://musealign.readthedocs.io).
 
 ## License
 

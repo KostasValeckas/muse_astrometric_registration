@@ -34,7 +34,7 @@ From the root of the repository (the output directory is created):
 
 .. code-block:: bash
 
-    muse_astrometric_registration_hybrid dev/NGC1365_short.json \
+    musealign-hybrid dev/NGC1365_short.json \
         dev/NGC1365_short/NGC1365_Rc_flux_nosky_cutout_P01.fits \
         --input_dir dev/NGC1365_short --output_dir NGC1365_short_HYBRID --plot_headless
 

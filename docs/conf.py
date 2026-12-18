@@ -17,7 +17,7 @@
 
 # -- Project information -----------------------------------------------------
 
-project = "muse_astrometric_registration"
+project = "musealign"
 copyright = ""
 author = ""
 

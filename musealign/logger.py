@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-def get_logger(output_path, logger_name="muse_astrometric_registration"):
+def get_logger(output_path, logger_name="musealign"):
     """
     Create and configure a logger.
 
@@ -20,7 +20,7 @@ def get_logger(output_path, logger_name="muse_astrometric_registration"):
         The directory where the log file will be saved.
 
     logger_name : str, optional
-        The name of the logger. Default is "muse_astrometric_registration".
+        The name of the logger. Default is "musealign".
 
     Returns
     -------
@@ -221,7 +221,7 @@ def log_run_environment(logger):
 
     # spacepylot is bundled (_vendor), its version is the one of this package
     packages = (
-        "muse_astrometric_registration",
+        "musealign",
         "numpy",
         "scipy",
         "astropy",

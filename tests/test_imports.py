@@ -6,7 +6,7 @@ import importlib
 import pytest
 
 
-PACKAGE = "muse_astrometric_registration"
+PACKAGE = "musealign"
 
 
 def test_methods_exports_no_alignment():

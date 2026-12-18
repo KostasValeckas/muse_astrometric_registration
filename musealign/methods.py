@@ -22,7 +22,7 @@ from scipy.optimize import least_squares
 from scipy.ndimage import shift, rotate, gaussian_filter
 import numpy.fft as fft
 from scipy.ndimage import maximum_filter
-from muse_astrometric_registration.geometry import (
+from musealign.geometry import (
     NorthUpDisplay,
     reproject_image_to_target_wcs,
     make_window_wcs,
@@ -34,7 +34,7 @@ from muse_astrometric_registration.geometry import (
 from skimage.transform import warp_polar, EuclideanTransform
 from skimage.measure import ransac
 from skimage.registration import phase_cross_correlation
-from muse_astrometric_registration.filters import (
+from musealign.filters import (
     remove_nans,
     remove_bright_stars_pair,
     star_free_rectangle,
@@ -60,24 +60,24 @@ from scipy.fft import fft2, fftshift
 
 
 # spacepylot (fork, MIT) is bundled in _vendor/spacepylot (not on PyPI)
-from muse_astrometric_registration._vendor.spacepylot import alignment as align
+from musealign._vendor.spacepylot import alignment as align
 
-from muse_astrometric_registration._vendor.spacepylot import plotting as pl
-from muse_astrometric_registration._vendor.spacepylot.alignment_utilities import (
+from musealign._vendor.spacepylot import plotting as pl
+from musealign._vendor.spacepylot.alignment_utilities import (
     TranslationTransform,
 )
-from muse_astrometric_registration._vendor.spacepylot import (
+from musealign._vendor.spacepylot import (
     alignment_utilities as spacepylot_utils,
 )
-from muse_astrometric_registration._vendor.spacepylot.params import (
+from musealign._vendor.spacepylot.params import (
     pcc_params as spacepylot_filter_params,
 )
 import logging
 import time
 
-from muse_astrometric_registration.logger import format_elapsed
-from muse_astrometric_registration.IO import save_QA_plot, QA_EXTENSION
-from muse_astrometric_registration.stats import ternary_search, robust_residual_threshold
+from musealign.logger import format_elapsed
+from musealign.IO import save_QA_plot, QA_EXTENSION
+from musealign.stats import ternary_search, robust_residual_threshold
 
 
 # plot styling

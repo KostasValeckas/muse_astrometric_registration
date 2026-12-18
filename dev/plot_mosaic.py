@@ -82,8 +82,8 @@ if __name__ == "__main__":
 
     matplotlib.use("Agg")
 
-    from muse_astrometric_registration.logger import get_logger, format_elapsed
-    from muse_astrometric_registration.mosaic import plot_mosaic_difference
+    from musealign.logger import get_logger, format_elapsed
+    from musealign.mosaic import plot_mosaic_difference
 
     output_dir = pathlib.Path(args.output_dir)
 

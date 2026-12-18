@@ -120,7 +120,7 @@ def _outline(grid_wcs, wcs, shape):
 def _add_to_mosaic(total, count, image, wcs, grid_wcs, logger=None):
     """Reproject `image` (with `wcs`) on its cutout of the mosaic grid and add it to `total` / `count`."""
 
-    from muse_astrometric_registration.geometry import reproject_image_to_target_wcs
+    from musealign.geometry import reproject_image_to_target_wcs
 
     ny_grid, nx_grid = total.shape
     x, y = grid_wcs.world_to_pixel_values(*_corners(wcs, image.shape))
@@ -208,16 +208,16 @@ def plot_mosaic_difference(
     from reproject.mosaicking import find_optimal_celestial_wcs
     import astropy.units as u
 
-    from muse_astrometric_registration.IO import (
+    from musealign.IO import (
         read_fits_image,
         extract_image_wcs,
         save_QA_plot,
         has_muse_offset_convention,
         QA_EXTENSION,
     )
-    from muse_astrometric_registration.geometry import reproject_image_to_target_wcs
-    from muse_astrometric_registration.flux import fit_flux_normalisation
-    from muse_astrometric_registration.stats import masked_ncc
+    from musealign.geometry import reproject_image_to_target_wcs
+    from musealign.flux import fit_flux_normalisation
+    from musealign.stats import masked_ncc
 
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

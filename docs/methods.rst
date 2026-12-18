@@ -292,7 +292,7 @@ points are recomputed in every pass, so a rejected point can come back.
 Implementing a new method
 -------------------------
 
-Every method is a subclass of ``AligmentMethod`` in ``muse_astrometric_registration/methods.py``. The
+Every method is a subclass of ``AligmentMethod`` in ``musealign/methods.py``. The
 pipeline only calls its ``run()`` method, so all the logic around it (reprojection,
 round-trip and :ref:`dither checks, composition <dithers>`, :ref:`output tables
 <output>`, QA summaries) is reused

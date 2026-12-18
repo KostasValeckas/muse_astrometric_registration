@@ -1,7 +1,7 @@
 .. _index:
 
-muse_astrometric_registration's documentation page
-===================================================
+musealign's documentation page
+==============================
 
 .. note::
     The software is currently in an **open-beta state** - functionality is not
@@ -10,7 +10,7 @@ muse_astrometric_registration's documentation page
 About
 -----
 
-muse_astrometric_registration is a Python pipeline for astrometric registration
+musealign is a Python pipeline for astrometric registration
 of astronomical images. It is currently configured for MUSE frames: every
 exposure is aligned to a reference image, and the result is an :ref:`output table <output>`
 with RA / Dec offsets, rotation angles (and optionally flux normalisations) per

@@ -17,7 +17,7 @@ so we can explore collaboration options. The only input contract is the
 Pipeline architecture
 ---------------------
 
-The code is the package ``muse_astrometric_registration/``. It is organised in
+The code is the package ``musealign/``. It is organised in
 three layers: the entry points, one generic pipeline class, and interchangeable
 :ref:`alignment methods <methods>`.
 
@@ -38,9 +38,9 @@ three layers: the entry points, one generic pipeline class, and interchangeable
 
 The entry points are installed as commands (``console_scripts`` in
 ``setup.cfg``), each calling the ``main()`` function of its module:
-``muse_astrometric_registration_single`` (``run.py``),
-``muse_astrometric_registration_hybrid`` (``hybrid_pipeline.py``) and
-``muse_astrometric_registration_manual`` (``manual_alignment.py``). For
+``musealign-single`` (``run.py``),
+``musealign-hybrid`` (``hybrid_pipeline.py``) and
+``musealign-manual`` (``manual_alignment.py``). For
 development, install the package in editable mode (``pip install -e .`` from the
 repository root), so changes to the code are used by the commands right away.
 

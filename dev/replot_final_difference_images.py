@@ -34,7 +34,7 @@ import numpy as np
 
 # the package: installed, or in the repository (parent directory of dev/)
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
-if (_ROOT / "muse_astrometric_registration").is_dir() and str(_ROOT) not in sys.path:
+if (_ROOT / "musealign").is_dir() and str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 # rows without a result in the hybrid table have this method name
@@ -119,14 +119,14 @@ def prepare_pointing(
         (``geometry.table_offsets_to_alignment``).
     """
 
-    from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
-    from muse_astrometric_registration.geometry import (
+    from musealign.IO import read_fits_image, extract_image_wcs
+    from musealign.geometry import (
         reproject_dithers,
         remove_nan_edges_dithers,
         reproject_image_to_target_wcs,
         pointing_pixel,
     )
-    from muse_astrometric_registration.flux import pixel_area_factor
+    from musealign.flux import pixel_area_factor
 
     arrays = []
     wcs_set = []
@@ -280,17 +280,17 @@ if __name__ == "__main__":
     # imports happen here so the matplotlib backend is set before
     from astropy.table import Table
 
-    from muse_astrometric_registration.logger import get_logger, log_run_environment, format_elapsed
-    from muse_astrometric_registration.IO import (
+    from musealign.logger import get_logger, log_run_environment, format_elapsed
+    from musealign.IO import (
         read_fits_image,
         extract_image_wcs,
         has_muse_offset_convention,
     )
-    from muse_astrometric_registration.geometry import (
+    from musealign.geometry import (
         sky_translation_to_detector_translation,
         table_offsets_to_alignment,
     )
-    from muse_astrometric_registration.flux import (
+    from musealign.flux import (
         reference_conversion_factor,
         fit_flux_normalisation,
         shift_image_with_nans,
@@ -298,7 +298,7 @@ if __name__ == "__main__":
         check_flux_scale_before_alignment,
         FluxScaleError,
     )
-    from muse_astrometric_registration.methods import NoAlignment
+    from musealign.methods import NoAlignment
 
     images_dir = pathlib.Path(
         args.images_dir

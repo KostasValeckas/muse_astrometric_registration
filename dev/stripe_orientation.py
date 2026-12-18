@@ -874,10 +874,10 @@ if __name__ == "__main__":
     from astropy.io import fits
     from astropy.table import Table
 
-    from muse_astrometric_registration.logger import get_logger, log_run_environment, format_elapsed
-    from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
-    from muse_astrometric_registration.geometry import sky_translation_to_detector_translation
-    from muse_astrometric_registration.flux import (
+    from musealign.logger import get_logger, log_run_environment, format_elapsed
+    from musealign.IO import read_fits_image, extract_image_wcs
+    from musealign.geometry import sky_translation_to_detector_translation
+    from musealign.flux import (
         reference_conversion_factor,
         fit_flux_normalisation,
         shift_image_with_nans,

@@ -4,7 +4,7 @@ Reads the configuration file and runs the alignment pipeline.
 
 def main():
     """
-    Command line entry point (muse_astrometric_registration_single): single method run.
+    Command line entry point (musealign-single): single method run.
     """
 
     import argparse
@@ -149,7 +149,7 @@ def main():
 
     # one thread per process, before the heavy imports (see logger.limit_cores);
     # --n_cores is the number of worker processes (AlignmentPipeline)
-    from muse_astrometric_registration.logger import limit_cores
+    from musealign.logger import limit_cores
 
     limit_cores(1)
 
@@ -158,7 +158,7 @@ def main():
 
     def _run_pipeline(pipeline):
         """Run `pipeline`; a wrong flux scale of the reference ends with its message."""
-        from muse_astrometric_registration.flux import FluxScaleError
+        from musealign.flux import FluxScaleError
 
         try:
             pipeline.run()
@@ -180,12 +180,12 @@ def main():
     # imports happen here so we can set global backends for matplotlib
     # before importing any other modules that use it
 
-    from muse_astrometric_registration.pipeline import AlignmentPipeline
-    from muse_astrometric_registration.logger import exit_on_sigterm
+    from musealign.pipeline import AlignmentPipeline
+    from musealign.logger import exit_on_sigterm
 
     # a batch time limit (SIGTERM) is logged as ABORTED instead of silently
     exit_on_sigterm()
-    from muse_astrometric_registration.methods import NoAlignment, PointSources, FFT, OpticalFlow
+    from musealign.methods import NoAlignment, PointSources, FFT, OpticalFlow
 
     # TODO: this method selection needs to be refactored
 

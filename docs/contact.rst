@@ -5,7 +5,7 @@ Contact
 
 Bug reports, questions and suggestions can be submitted through the issue
 tracker of our
-`GitHub repository <https://github.com/KostasValeckas/muse_astrometric_registration/issues>`_.
+`GitHub repository <https://github.com/KostasValeckas/musealign/issues>`_.
 
 Developers
 ----------

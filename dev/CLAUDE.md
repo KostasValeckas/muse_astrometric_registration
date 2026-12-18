@@ -1,6 +1,6 @@
 # CLAUDE.md - context for AI-driven development
 
-Context for AI coding assistants working on `muse_astrometric_registration`.
+Context for AI coding assistants working on `musealign`.
 Read this before changing the code. The user documentation is in `docs/` (Sphinx,
 published on Read the Docs); `docs/develop.rst` describes the architecture.
 
@@ -26,16 +26,16 @@ composition of transforms to recover failed alignments).
 
 ## Repository map
 
-The code is the package `muse_astrometric_registration/` (installable with pip,
-`setup.cfg`; internal imports are absolute: `from muse_astrometric_registration.X
+The code is the package `musealign/` (installable with pip,
+`setup.cfg`; internal imports are absolute: `from musealign.X
 import ...`). Its three entry points are commands (`console_scripts`), each
 calling `main()` of its module:
 
-- `muse_astrometric_registration_single` -> `run.py`
-- `muse_astrometric_registration_hybrid` -> `hybrid_pipeline.py`
-- `muse_astrometric_registration_manual` -> `manual_alignment.py`
+- `musealign-single` -> `run.py`
+- `musealign-hybrid` -> `hybrid_pipeline.py`
+- `musealign-manual` -> `manual_alignment.py`
 
-Modules (in `muse_astrometric_registration/`):
+Modules (in `musealign/`):
 
 - `run.py` - single method run (`--method`), one `AlignmentPipeline`.
 - `hybrid_pipeline.py` - hybrid run: secondary (OpticalFlow) and tertiary
@@ -104,12 +104,12 @@ root:
 
 ```bash
 # worked example / smoke test (~15-20 min on a laptop, mostly the FFT stage)
-muse_astrometric_registration_hybrid dev/NGC1365_short.json \
+musealign-hybrid dev/NGC1365_short.json \
     dev/NGC1365_short/NGC1365_Rc_flux_nosky_cutout_P01.fits \
     --input_dir dev/NGC1365_short --output_dir NGC1365_short_HYBRID --plot_headless
 
 # single method run
-muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR --output_dir OUT --method FFT
+musealign-single CONFIG.json REFERENCE.fits --input_dir DIR --output_dir OUT --method FFT
 ```
 
 - Pipeline runs are slow (minutes to hours). Do not start long runs on your own:

@@ -277,7 +277,7 @@ def collect_difference_images(config, roles_used, pipelines, output_dir, logger=
 
 def main():
     """
-    Command line entry point (muse_astrometric_registration_hybrid): hybrid run.
+    Command line entry point (musealign-hybrid): hybrid run.
     """
 
     import argparse
@@ -462,7 +462,7 @@ def main():
 
     # one thread per process, before the heavy imports (see logger.limit_cores);
     # --n_cores is the number of worker processes (AlignmentPipeline)
-    from muse_astrometric_registration.logger import limit_cores
+    from musealign.logger import limit_cores
 
     limit_cores(1)
 
@@ -484,10 +484,10 @@ def main():
     # imports happen here so we can set global backends for matplotlib
     # before importing any other modules that use it
 
-    from muse_astrometric_registration.pipeline import AlignmentPipeline
-    from muse_astrometric_registration.flux import FluxScaleError
-    from muse_astrometric_registration.methods import NoAlignment, PointSources, FFT, OpticalFlow
-    from muse_astrometric_registration.logger import get_logger, format_elapsed, exit_on_sigterm
+    from musealign.pipeline import AlignmentPipeline
+    from musealign.flux import FluxScaleError
+    from musealign.methods import NoAlignment, PointSources, FFT, OpticalFlow
+    from musealign.logger import get_logger, format_elapsed, exit_on_sigterm
 
     # a batch time limit (SIGTERM) is logged as ABORTED instead of silently
     exit_on_sigterm()
@@ -698,7 +698,7 @@ def main():
 
     # 5) the mosaic QA of the whole observation with the hybrid table
     try:
-        from muse_astrometric_registration.mosaic import plot_mosaic_difference
+        from musealign.mosaic import plot_mosaic_difference
 
         plot_mosaic_difference(
             output_filename,

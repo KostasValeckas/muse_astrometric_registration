@@ -4,7 +4,7 @@ one alignment method, checks the results for consistency, recovers failed
 alignments through the other dithers, and writes the output table and QA plots.
 """
 
-from muse_astrometric_registration.logger import get_logger, format_elapsed, log_run_environment, peak_memory_mb
+from musealign.logger import get_logger, format_elapsed, log_run_environment, peak_memory_mb
 
 import time
 
@@ -17,9 +17,9 @@ import pathlib
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 
-from muse_astrometric_registration.methods import NoAlignment
+from musealign.methods import NoAlignment
 
-from muse_astrometric_registration.IO import (
+from musealign.IO import (
     read_fits_image,
     extract_image_wcs,
     make_table_entry,
@@ -28,7 +28,7 @@ from muse_astrometric_registration.IO import (
     QA_EXTENSION,
     has_muse_offset_convention,
 )
-from muse_astrometric_registration.flux import (
+from musealign.flux import (
     DEFAULT_REFERENCE_FILTER,
     REFERENCE_FILTERS,
     reference_conversion_factor,
@@ -40,7 +40,7 @@ from muse_astrometric_registration.flux import (
     FluxScaleError,
 )
 from astropy.io import fits
-from muse_astrometric_registration.geometry import (
+from musealign.geometry import (
     reproject_image_to_target_wcs,
     transformation_matrix,
     compose_transformations,
@@ -60,8 +60,8 @@ from muse_astrometric_registration.geometry import (
 
 from astropy.table import Table
 
-from muse_astrometric_registration.stats import masked_ncc
-from muse_astrometric_registration.mosaic import plot_mosaic_difference
+from musealign.stats import masked_ncc
+from musealign.mosaic import plot_mosaic_difference
 
 import numpy as np
 import matplotlib.pyplot as plt

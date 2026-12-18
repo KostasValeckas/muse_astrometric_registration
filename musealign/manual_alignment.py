@@ -132,7 +132,7 @@ def find_run_manifest(output_dir):
     Returns the manifest as a dict, empty if there is none.
     """
 
-    from muse_astrometric_registration.pipeline import RUN_MANIFEST_NAME
+    from musealign.pipeline import RUN_MANIFEST_NAME
 
     output_dir = pathlib.Path(output_dir)
     candidates = [output_dir / RUN_MANIFEST_NAME] + sorted(
@@ -251,8 +251,8 @@ def prepare_frames(
         ``geometry.alignment_to_table_offsets``).
     """
 
-    from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
-    from muse_astrometric_registration.geometry import (
+    from musealign.IO import read_fits_image, extract_image_wcs
+    from musealign.geometry import (
         reproject_dithers,
         remove_nan_edges_dithers,
         reproject_image_to_target_wcs,
@@ -324,7 +324,7 @@ def prepare_frames(
     # after the reprojection
     flux_reference = None
     if ref_filter is not None:
-        from muse_astrometric_registration.flux import (
+        from musealign.flux import (
             reference_conversion_factor,
             pixel_area_factor,
             check_flux_scale_before_alignment,
@@ -384,8 +384,8 @@ def _row_to_pixels(table, row, wcs, centre, pivot):
     (no OFFCONV keyword) with the old convention.
     """
 
-    from muse_astrometric_registration.IO import has_muse_offset_convention
-    from muse_astrometric_registration.geometry import (
+    from musealign.IO import has_muse_offset_convention
+    from musealign.geometry import (
         sky_translation_to_detector_translation,
         table_offsets_to_alignment,
     )
@@ -508,13 +508,13 @@ def refine_alignment(
     if not checked or the reverse failed), or None if the method failed.
     """
 
-    from muse_astrometric_registration.methods import PointSources, FFT, OpticalFlow
-    from muse_astrometric_registration.geometry import (
+    from musealign.methods import PointSources, FFT, OpticalFlow
+    from musealign.geometry import (
         transformation_matrix,
         inverse_transformation,
         matrix_to_parameters,
     )
-    from muse_astrometric_registration.pipeline import _image_centre, _roundtrip_distance, _check_points
+    from musealign.pipeline import _image_centre, _roundtrip_distance, _check_points
 
     switcher = {"FFT": FFT, "OpticalFlow": OpticalFlow, "PointSources": PointSources}
 
@@ -657,7 +657,7 @@ def save_alignment(
     """
 
     from astropy.table import Table
-    from muse_astrometric_registration.IO import (
+    from musealign.IO import (
         make_table_entry,
         write_final_results,
         FLUX_COLUMNS,
@@ -665,12 +665,12 @@ def save_alignment(
         QA_EXTENSION,
         has_muse_offset_convention,
     )
-    from muse_astrometric_registration.flux import fit_flux_normalisation, shift_image_with_nans
-    from muse_astrometric_registration.geometry import (
+    from musealign.flux import fit_flux_normalisation, shift_image_with_nans
+    from musealign.geometry import (
         alignment_to_table_offsets,
         table_offset_errors,
     )
-    from muse_astrometric_registration.methods import NoAlignment
+    from musealign.methods import NoAlignment
 
     wcs = prepared["wcs"]
 
@@ -918,7 +918,7 @@ class ManualAlignmentWindow:
 
         import matplotlib.pyplot as plt
         from matplotlib.widgets import Button, RadioButtons, TextBox, CheckButtons
-        from muse_astrometric_registration.methods import NoAlignment
+        from musealign.methods import NoAlignment
 
         self.plt = plt
         self.logger = logger
@@ -1098,7 +1098,7 @@ class ManualAlignmentWindow:
 
     def _correlation(self, aligned):
         """Normalised cross-correlation of the reference and the aligned exposure, over the pixels both cover."""
-        from muse_astrometric_registration.stats import masked_ncc
+        from musealign.stats import masked_ncc
 
         covered = (
             self._shifter.shift_image(
@@ -1309,7 +1309,7 @@ class ManualAlignmentWindow:
 
 def main():
     """
-    Command line entry point (muse_astrometric_registration_manual): manual alignment of one exposure.
+    Command line entry point (musealign-manual): manual alignment of one exposure.
     """
 
     import argparse
@@ -1444,7 +1444,7 @@ def main():
     args = parser.parse_args()
 
     # before the heavy imports, see logger.limit_cores
-    from muse_astrometric_registration.logger import limit_cores
+    from musealign.logger import limit_cores
 
     if args.n_cores is not None and args.n_cores < 1:
         parser.error("--n_cores must be at least 1")
@@ -1460,8 +1460,8 @@ def main():
 
     from astropy.io import fits
 
-    from muse_astrometric_registration.logger import get_logger, log_run_environment
-    from muse_astrometric_registration.IO import (
+    from musealign.logger import get_logger, log_run_environment
+    from musealign.IO import (
         OUTPUT_TABLE_ENTRIES,
         FLUX_COLUMNS,
         has_muse_offset_convention,

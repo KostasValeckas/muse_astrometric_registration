@@ -14,7 +14,7 @@ import numpy as np
 import copy as cp
 from functools import lru_cache, wraps
 
-# ODR import: in regress_odr (muse_astrometric_registration: scipy.odr is
+# ODR import: in regress_odr (musealign: scipy.odr is
 # deprecated since SciPy 1.17 and removed in 1.19, and the pipeline never calls
 # regress_odr, so the import is only made when it is used)
 import scipy.ndimage as ndi

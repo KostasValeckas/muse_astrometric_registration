@@ -25,8 +25,8 @@ Quick guide for experienced Python users
 
 .. code-block:: bash
 
-    git clone https://github.com/KostasValeckas/muse_astrometric_registration.git
-    cd muse_astrometric_registration
+    git clone https://github.com/KostasValeckas/musealign.git
+    cd musealign
     pip install .
 
 
@@ -137,7 +137,7 @@ Clone the repository:
 
 .. code-block:: bash
 
-    git clone https://github.com/KostasValeckas/muse_astrometric_registration.git
+    git clone https://github.com/KostasValeckas/musealign.git
 
 
 .. _install_package:
@@ -150,22 +150,22 @@ the file ``setup.cfg`` in it) and install the software with pip:
 
 .. code-block:: bash
 
-    cd muse_astrometric_registration
+    cd musealign
     pip install .
 
-This installs the package ``muse_astrometric_registration`` with its dependencies,
+This installs the package ``musealign`` with its dependencies,
 and the commands:
 
-* ``muse_astrometric_registration_hybrid`` - :ref:`hybrid run <hybrid>`,
-* ``muse_astrometric_registration_single`` - :ref:`single method run <run>`,
-* ``muse_astrometric_registration_manual`` - manual alignment of one exposure.
+* ``musealign-hybrid`` - :ref:`hybrid run <hybrid>`,
+* ``musealign-single`` - :ref:`single method run <run>`,
+* ``musealign-manual`` - manual alignment of one exposure.
 
 After the installation is complete, you can check that everything is in place by
 running:
 
 .. code-block:: bash
 
-    muse_astrometric_registration_single --help
+    musealign-single --help
 
 If the installation worked, this prints the usage of the
 :ref:`single method run <run>`. Continue with :ref:`getting started
