@@ -98,7 +98,10 @@ convention <rotation_convention>`. Alignments are combined as 3x3 homogeneous
 matrices (``geometry.py``, see :ref:`composing transformations
 <composing_transformations>`). All alignments of a pointing are measured
 in pixels on the grid of its first dither; they are converted to RA / Dec offsets
-with that WCS only when the output table is written.
+with that WCS, in the :ref:`offset convention <offset_convention>` of the ESO MUSE
+pipeline, only when the output table is written
+(``geometry.alignment_to_table_offsets``); tables read back (initial guesses, manual
+alignment) are converted back with ``geometry.table_offsets_to_alignment``.
 
 AI-driven development
 ---------------------

@@ -116,6 +116,19 @@ OUTPUT_TABLE_HEADERS = [
     "ROTATION_ERROR",
 ]
 
+# header keyword of the output table that marks the convention of RA_OFFSET,
+# DEC_OFFSET and ROTANGLE: "MUSE" = ESO MUSE pipeline / pymusepipe convention
+# (see `geometry.alignment_to_table_offsets`). Tables without it were written
+# before the change, in the old convention (offsets to add to CRVAL, rotation
+# of the exposure about the centre of the common frame).
+OFFSET_CONVENTION_KEYWORD = "OFFCONV"
+OFFSET_CONVENTION = "MUSE"
+
+
+def has_muse_offset_convention(table):
+    """True if the output `table` is in the ESO MUSE pipeline / pymusepipe convention (``OFFCONV = 'MUSE'``)."""
+    return str(table.meta.get(OFFSET_CONVENTION_KEYWORD, "")).strip() == OFFSET_CONVENTION
+
 
 def make_table_entry(
     hdul,
@@ -323,6 +336,8 @@ def write_final_results(
             [np.nan if d is None else d for _, d in quality_columns],
             dtype=np.float64,
         )
+
+    table.meta[OFFSET_CONVENTION_KEYWORD] = OFFSET_CONVENTION
 
     if logger:
         logger.info(f"Writing final results to {path}")

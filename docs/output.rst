@@ -21,7 +21,9 @@ pointing with 4 dithers), as shown by ``tree -L 2``:
     │   ├── difference_image_1_dither_1_final_FFT.webp
     │   ├── difference_image_1_dither_2_final_FFT.webp
     │   ├── difference_image_1_dither_3_final_FFT.webp
-    │   └── difference_image_1_dither_4_final_FFT.webp
+    │   ├── difference_image_1_dither_4_final_FFT.webp
+    │   ├── difference_image_mosaic_Hybrid.webp
+    │   └── mosaic_Hybrid.fits
     ├── Hybrid_alignment_output_table.fits
     ├── primary_FFT
     │   ├── aligment_log_2026-11-25_15-47-11.log
@@ -80,6 +82,10 @@ the :ref:`configuration file <conf>`:
     RA_OFFSET, RA_OFFSET_ERROR, DEC_OFFSET, DEC_OFFSET_ERROR, ROTANGLE, ROTATION_ERROR,
     ALIGNMENT_QUALITY, ROUNDTRIP_DISTANCE
 
+``RA_OFFSET``, ``DEC_OFFSET`` and ``ROTANGLE`` follow the convention of the ESO
+MUSE pipeline and pymusepipe, see :ref:`offset convention <offset_convention>`.
+The table header has ``OFFCONV = 'MUSE'`` to mark this; tables written before
+this convention was introduced do not have the keyword (see below).
 Offsets and their errors are in degrees of RA and Dec; the pixel errors are
 propagated through the WCS Jacobian, so they are always positive and correct for any
 position angle (but see :ref:`known limitations <known_limitations_errors>` on the
@@ -94,17 +100,51 @@ the largest round trip of the measurements it is built from). With
 :ref:`reference flux scaling <scale_ref>`; NaN without a result; in the hybrid table
 taken from the same method as the offsets).
 
+.. _offset_convention:
+
+Offset convention of the output table
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The output tables can be given to the ESO MUSE pipeline (``OFFSET_LIST`` of
+``muse_exp_combine``) and to pymusepipe as they are:
+
+* ``RA_OFFSET``, ``DEC_OFFSET`` (degrees) are the position the exposure gives its
+  pointing position minus the true one: ``RA(measured) - RA(reference)``, plain
+  degrees of RA (not multiplied by cos(Dec)). The MUSE pipeline *subtracts* them
+  from the ``RA`` / ``DEC`` of the exposure; pymusepipe shifts the WCS the same way.
+* ``ROTANGLE`` (degrees) is the angle pymusepipe adds to
+  ``HIERARCH ESO INS DROT POSANG`` of the pixel tables.
+* Both rotate about the pointing position of the exposure (the ``RA`` / ``DEC`` of
+  its header, i.e. its ``CRVAL``), so the offsets are given for a rotation about
+  that point, not about the centre of the frame.
+
+The signs were derived from the source code of the MUSE pipeline (2.11.5) and
+pymusepipe (``muse_xcombine.c``, ``muse_wcs.c``, ``align_pipe.py``); a test on
+combined data is still to be done. The rotation sign assumes the derotator mode
+``SKY`` (``HIERARCH ESO INS DROT MODE``), the usual mode; in ``STAT`` mode the MUSE
+pipeline uses ``POSANG`` with the opposite sign.
+
+.. note::
+    Tables without ``OFFCONV = 'MUSE'`` were written before this convention was
+    introduced: there, the offsets are to be *added* to ``CRVAL`` and ``ROTANGLE``
+    is the rotation convention below, about the centre of the frame. The pipeline
+    (initial guesses), the manual alignment tool and
+    ``dev/replot_final_difference_images.py`` still read them correctly (with a
+    warning).
+
 .. _rotation_convention:
 
 Rotation convention
 ^^^^^^^^^^^^^^^^^^^
 
-All rotations in the pipeline (tables, logs, QA plots) follow one convention:
+Inside the pipeline (logs, QA plots) all alignments follow one convention:
 degrees, positive counter-clockwise as the frame is displayed with origin upper,
 i.e. as the numpy array is read by ``astropy.io.fits`` (the
-``scipy.ndimage.rotate`` convention). The reported values are the correction to
-apply to the input frame: rotate by the angle about the frame centre, then shift by
-the offsets.
+``scipy.ndimage.rotate`` convention). An alignment is the correction to apply to
+the input frame: rotate by the angle about the frame centre, then shift by the
+translation (tx, ty) in pixels. Only the output table is converted to the
+:ref:`offset convention <offset_convention>` above, where ``ROTANGLE`` has the
+opposite sign; the log line "... -> RA_OFFSET = ..." of every exposure gives both.
 
 .. note::
     In DS9 (origin lower) the same correction looks clockwise.
@@ -182,6 +222,44 @@ units, with a colour scale symmetric around 0, so a remaining flux or background
 difference is visible; without it, both images are normalised to their maximum as
 in the other QA plots. The difference images made during the measurements are kept
 as they are.
+
+.. _mosaic_qa:
+
+Mosaic of the whole observation
+-------------------------------
+
+At the end of every run, all exposures with a result are combined into one
+mosaic of the whole observation, twice: with their original WCS ("before") and
+with their WCS corrected by the output table ("after"). Both are compared with
+the reference in the same panels as the final difference images. A single method
+run writes them to ``aligment_QA/science``, a hybrid run (for the hybrid table
+only) to ``final_difference_images``:
+
+* ``difference_image_mosaic_{method}.webp`` - the QA plot. The title gives the
+  number of exposures used and left out, and the robust rms of the difference
+  and the normalised cross-correlation (NCC) with the reference, before and
+  after.
+* ``mosaic_{method}.fits`` - extensions ``BEFORE`` and ``AFTER`` (the mosaics),
+  ``REFERENCE`` (the reference on the mosaic grid, in its own unit) and
+  ``NEXP_AFTER`` (number of exposures per pixel), for a closer look in e.g. DS9.
+
+Details:
+
+* The grid is north up (TAN, the MUSE pixel scale) and covers all exposures;
+  the plot is shown north up, east left.
+* The corrected WCS is made from the table alone, as the ESO MUSE pipeline applies
+  it (``CRVAL - (RA_OFFSET, DEC_OFFSET)``, CD matrix rotated by ``ROTANGLE`` about
+  ``CRPIX``, see :ref:`offset convention <offset_convention>`), so the "after"
+  mosaic is what the MUSE pipeline and pymusepipe make of the table.
+* Exposures without a result are left out of both mosaics (red dashed outlines).
+  Overlapping exposures are averaged.
+* With ``FLUX_SCALE`` / ``BACKGROUND`` in the table, every exposure is first put
+  on a common flux scale. The reference is matched to the "after" mosaic with one
+  fit of ``reference = FLUX_SCALE * (mosaic + BACKGROUND)`` and shown on the flux
+  scale of the mosaic (the same for "before"); if the fit is not usable, both are
+  normalised to their maximum.
+* A failure only costs the plot, not the results.
+  ``dev/plot_mosaic.py`` makes it for a finished run.
 
 .. _qa_plots:
 

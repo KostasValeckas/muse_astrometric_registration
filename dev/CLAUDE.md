@@ -64,6 +64,11 @@ Modules (in `muse_astrometric_registration/`):
 - `IO.py`, `filters.py`, `stats.py`, `logger.py` - I/O, filters,
   robust statistics / ternary search, logging and run environment.
 - `manual_alignment.py` - interactive manual alignment of one exposure.
+- `mosaic.py` - mosaic QA at the end of a run (`AlignmentPipeline(mosaic_QA=True)`,
+  off for the methods of a hybrid run, which makes it for the hybrid table): all
+  exposures with a result on one north-up grid with the original and with the
+  table-corrected WCS (applied as the ESO MUSE pipeline does, so it checks the
+  table convention end to end), compared with the reference; WebP + FITS.
 - Every run writes `run_manifest.json` (reference file and input directory) to its
   output directory; `manual_alignment.py` and the `dev/` replot scripts read it.
 - `_vendor/spacepylot/` - bundled copy of the spacepylot fork
@@ -80,10 +85,11 @@ Modules (in `muse_astrometric_registration/`):
   - `sorter.py` - makes the JSON configuration file from a directory of exposures.
   - `replot_final_difference_images.py` - redraws the final difference images of a
     finished run with the flux normalisation, without aligning again.
+  - `plot_mosaic.py` - makes the mosaic QA (`mosaic.py`) of a finished run.
   - `convert_hybrid_table.py` - copy of an output table for pymusepipe (drops rows
-    without a result, optional column renaming and sign flips). The sign
-    convention relative to pymusepipe is not verified yet; its docs page is a
-    draft.
+    without a result, optional column renaming and sign flips). Tables with
+    `OFFCONV = 'MUSE'` are already in the pymusepipe convention (no sign flips);
+    its docs page is a draft.
   - `stripe_orientation.py` - experiment: orientation of the MUSE slicer pattern
     from the residual stripes in the difference images. Not part of the pipeline.
 - `docs/` - Sphinx documentation; `docs/pictures/` holds its figures.
@@ -177,12 +183,23 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   `Method(QA_path=..., logger=...)`; all other constructor arguments need
   defaults. New methods must be registered in the `switcher` dicts of `run.py` and
   `hybrid_pipeline.py`.
-- **Rotation convention**: degrees, positive counter-clockwise with origin upper
-  (numpy array as read by astropy, `scipy.ndimage.rotate`). The reported values are
-  the correction of the input: rotate about the frame centre, then shift. In
-  `geometry.transformation_matrix`, theta = -rotation_deg. Any sign error here
-  silently corrupts composed alignments. The user-facing description is in
+- **Rotation convention** (internal): degrees, positive counter-clockwise with
+  origin upper (numpy array as read by astropy, `scipy.ndimage.rotate`). An
+  alignment is the correction of the input: rotate about the frame centre, then
+  shift. In `geometry.transformation_matrix`, theta = -rotation_deg. Any sign error
+  here silently corrupts composed alignments. The user-facing description is in
   `docs/output.rst` (label `rotation_convention`).
+- **Output table convention** (ESO MUSE pipeline / pymusepipe, `OFFCONV = 'MUSE'`
+  in the table header, `IO.OFFSET_CONVENTION_KEYWORD`): RA_OFFSET / DEC_OFFSET =
+  measured - true sky position of the pointing position (CRVAL of the exposure),
+  to be subtracted, no cos(Dec); ROTANGLE = -internal rotation; rotation about the
+  pointing position (`AlignmentPipeline.science_pivots`). Converted only when a
+  table is written (`geometry.alignment_to_table_offsets`) and back when one is read
+  (`geometry.table_offsets_to_alignment`); tables without the keyword are in the
+  old convention (offsets added to CRVAL, rotation about the frame centre) and
+  are still read that way. Derived from the MUSE pipeline 2.11.5 and pymusepipe
+  source, not yet tested on combined data. User-facing: `docs/output.rst` (label
+  `offset_convention`).
 - **Composition**: `compose_transformations(T1, T2)` = `T2 @ T1` (T1 first); a
   mirrored measurement is the matrix inverse. Dither tables: `table[a, b]` is the
   alignment a -> b. A dither aligned to itself is the identity and is not run.
@@ -244,7 +261,8 @@ muse_astrometric_registration_single CONFIG.json REFERENCE.fits --input_dir DIR 
   difference (`_mean_of_directions`); the methods' own errors are not reported.
   Composed results add the round-trip errors of their links in quadrature.
 - **Sky conversion** happens only when the output table is written, with the WCS
-  of the pointing grid (dither 1); errors go through the WCS Jacobian.
+  of the pointing grid (dither 1), in the output table convention (above); errors
+  go through the WCS Jacobian.
 - **Wrong reference units stop the run**: `flux.FluxScaleError` (raised by the
   FLUX_SCALE check before the alignment, `--scale-ref`) must not be swallowed. The
   per-pointing `except Exception` blocks (pipeline, replot script) re-raise it

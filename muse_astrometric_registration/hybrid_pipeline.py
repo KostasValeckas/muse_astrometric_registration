@@ -563,6 +563,8 @@ def main():
             ref_unit=args.ref_unit,
             rotate_grid=args.rotate_grid,
             n_cores=args.n_cores,
+            # the hybrid makes the mosaic QA of the hybrid table (below)
+            mosaic_QA=False,
         )
 
         pipeline.logger.info(
@@ -612,6 +614,7 @@ def main():
         ref_unit=args.ref_unit,
         rotate_grid=args.rotate_grid,
         n_cores=args.n_cores,
+        mosaic_QA=False,
     )
 
     pipeline.logger.info(
@@ -691,6 +694,24 @@ def main():
         logger.exception(
             "Hybrid pipeline: copying the final difference images failed (the "
             "hybrid table is written)."
+        )
+
+    # 5) the mosaic QA of the whole observation with the hybrid table
+    try:
+        from muse_astrometric_registration.mosaic import plot_mosaic_difference
+
+        plot_mosaic_difference(
+            output_filename,
+            config,
+            args.input_dir,
+            args.ref_file_path,
+            os.path.join(args.output_dir, FINAL_IMAGES_DIR),
+            "Hybrid",
+            logger=logger,
+        )
+    except Exception:
+        logger.exception(
+            "Hybrid pipeline: the mosaic QA failed (the hybrid table is written)."
         )
 
     n_rows = len(merged)

@@ -846,6 +846,151 @@ def sky_translation_to_detector_translation(wcs, dRA, dDec, logger=None):
     return dx, dy
 
 
+# ----------------------------------------------------------------------------
+# Output table convention (ESO MUSE pipeline OFFSET_LIST and pymusepipe)
+# ----------------------------------------------------------------------------
+#
+# Internally an alignment is (tx, ty, rotation_deg): rotate the exposure about
+# the centre of the common frame (`transformation_matrix`), then shift it by
+# (tx, ty) pixels onto the reference. The output tables use the convention of
+# the ESO MUSE pipeline and pymusepipe instead:
+#
+# - RA_OFFSET, DEC_OFFSET = RA, Dec (measured) - RA, Dec (reference) of the
+#   pointing position of the exposure, in plain degrees (no cos(Dec)).
+#   muse_exp_combine subtracts them from the RA / DEC of the exposure
+#   (muse_xcombine.c); pymusepipe shifts CRPIX the same way.
+# - ROTANGLE = -rotation_deg: pymusepipe adds it to HIERARCH ESO INS DROT
+#   POSANG, which the MUSE pipeline uses with the opposite sign (SKY mode,
+#   muse_astro_posangle) to rotate about the pointing position.
+# - both rotate about the pointing position (the pixel of the exposure's own
+#   CRVAL, = RA / DEC of the header), not about the centre of our frame, so
+#   the translation is given for a rotation about that point.
+
+
+def pointing_pixel(grid_wcs, exposure_wcs):
+    """
+    Pixel (x, y), 0-based, on the grid of `grid_wcs` of the pointing position
+    of an exposure: the sky position of the reference pixel of its own WCS
+    (CRVAL, the RA / DEC of the MUSE header). The ESO MUSE pipeline and
+    pymusepipe rotate about this point.
+
+    Parameters
+    ----------
+    grid_wcs : astropy.wcs.WCS
+        WCS of the common frame the alignment is measured on.
+    exposure_wcs : astropy.wcs.WCS
+        Original WCS of the exposure (before the reprojection).
+
+    Returns
+    -------
+    tuple
+        (x, y) of the pointing position in pixels of `grid_wcs`.
+    """
+
+    ra, dec = exposure_wcs.celestial.wcs.crval
+    x, y = grid_wcs.celestial.world_to_pixel_values(ra, dec)
+
+    return float(x), float(y)
+
+
+def alignment_to_table_offsets(wcs, tx, ty, rotation_deg, centre, pivot):
+    """
+    Convert an alignment (tx, ty, rotation_deg: rotate about `centre`, then
+    shift, see `transformation_matrix`) into the output table convention
+    (ESO MUSE pipeline and pymusepipe, see above).
+
+    The same transformation is written as a rotation about the pointing
+    position `pivot` (`pointing_pixel`), with the translation t' at that
+    point. The offsets are the sky position the exposure gives the pointing
+    position minus its true one (where it lands on the reference):
+    world(pivot) - world(pivot + t').
+
+    Parameters
+    ----------
+    wcs : astropy.wcs.WCS
+        WCS of the common frame (in which `centre` and `pivot` are given).
+    tx, ty, rotation_deg : float
+        The alignment in the internal convention.
+    centre : tuple
+        (x, y) rotation centre of the internal convention.
+    pivot : tuple
+        (x, y) pointing position of the exposure.
+
+    Returns
+    -------
+    tuple
+        (RA_OFFSET, DEC_OFFSET, ROTANGLE), offsets in degrees of RA and Dec,
+        ROTANGLE in degrees.
+    """
+
+    T = transformation_matrix(tx, ty, rotation_deg, centre)
+    tx_pivot, ty_pivot, _ = matrix_to_parameters(T, pivot)
+
+    ra0, dec0 = wcs.pixel_to_world_values(pivot[0], pivot[1])
+    ra1, dec1 = wcs.pixel_to_world_values(pivot[0] + tx_pivot, pivot[1] + ty_pivot)
+
+    # RA difference wrapped to [-180, +180] degrees, Dec plain
+    ra_offset = (float(ra0) - float(ra1) + 180.0) % 360.0 - 180.0
+    dec_offset = float(dec0) - float(dec1)
+
+    return ra_offset, dec_offset, -float(rotation_deg)
+
+
+def table_offsets_to_alignment(wcs, ra_offset, dec_offset, rotangle, centre, pivot):
+    """
+    Inverse of `alignment_to_table_offsets`: (RA_OFFSET, DEC_OFFSET, ROTANGLE)
+    of the output table to (tx, ty, rotation_deg) of the internal convention
+    (rotation about `centre`).
+
+    Parameters
+    ----------
+    wcs : astropy.wcs.WCS
+        WCS of the common frame (in which `centre` and `pivot` are given).
+    ra_offset, dec_offset, rotangle : float
+        Values of the output table (degrees).
+    centre : tuple
+        (x, y) rotation centre of the internal convention.
+    pivot : tuple
+        (x, y) pointing position of the exposure (`pointing_pixel`).
+
+    Returns
+    -------
+    tuple
+        (tx, ty, rotation_deg).
+    """
+
+    rotation_deg = -float(rotangle)
+
+    ra0, dec0 = wcs.pixel_to_world_values(pivot[0], pivot[1])
+    x1, y1 = wcs.world_to_pixel_values(ra0 - ra_offset, dec0 - dec_offset)
+
+    T = transformation_matrix(
+        float(x1) - pivot[0], float(y1) - pivot[1], rotation_deg, pivot
+    )
+    tx, ty, rotation_deg = matrix_to_parameters(T, centre)
+
+    return float(tx), float(ty), float(rotation_deg)
+
+
+def table_offset_errors(wcs, tx_err, ty_err, rotation_err_deg, centre, pivot):
+    """
+    1-sigma errors of RA_OFFSET and DEC_OFFSET (`alignment_to_table_offsets`)
+    in degrees: the translation errors at the pointing position (the rotation
+    error moves the translation by rotation_err (radians) x the distance of
+    `pivot` from `centre`, added in quadrature, as `crop_translation_errors`),
+    propagated with `detector_errors_to_sky_errors`.
+    """
+
+    dx, dy = np.subtract(pivot, centre)
+    sigma = np.radians(rotation_err_deg)
+
+    return detector_errors_to_sky_errors(
+        wcs,
+        float(np.hypot(tx_err, dy * sigma)),
+        float(np.hypot(ty_err, dx * sigma)),
+    )
+
+
 def compare_distance(
     tx, ty, rot, con_tx, con_ty, con_rot, point_from_center=(100, 100)
 ):

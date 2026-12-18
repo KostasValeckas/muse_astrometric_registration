@@ -12,7 +12,7 @@ Quickstart
 .. code-block:: bash
 
     python dev/convert_hybrid_table.py results/NGC0628/Hybrid_alignment_output_table.fits \
-        --dataset_obs --negate_ra --negate_dec --negate_rot
+        --dataset_obs
 
 ``dev/convert_hybrid_table.py`` makes a copy of an output table for pymusepipe
 (default name ``<input name>_pymusepipe.fits``; the input table is not changed):
@@ -21,7 +21,10 @@ Quickstart
   ``ROTANGLE``, or ``FLUX_SCALE`` / ``BACKGROUND`` if the table has them),
 * ``--dataset_obs`` renames ``POINTING_OBS`` to ``DATASET_OBS``,
 * ``--negate_ra``, ``--negate_dec`` and ``--negate_rot`` negate ``RA_OFFSET``,
-  ``DEC_OFFSET`` and ``ROTANGLE``, each on its own.
+  ``DEC_OFFSET`` and ``ROTANGLE``, each on its own. Tables with ``OFFCONV = 'MUSE'``
+  are already in the pymusepipe convention (see :ref:`offset convention
+  <offset_convention>`) and need no sign flips; the flags are for tests and for
+  tables written before.
 
 What was done is written to the header of the new table (``NEG_RA``, ``NEG_DEC``,
 ``NEG_ROT``, ``DATASET``, ``NDROPPED``).
@@ -52,5 +55,6 @@ Columns used by pymusepipe
       - rescales the sky continuum used for the sky subtraction
 
 .. warning::
-    The signs of ``RA_OFFSET`` / ``DEC_OFFSET`` and ``ROTANGLE`` in the pymusepipe
-    convention are not yet verified on data. TODO: document the verified signs.
+    The signs of ``RA_OFFSET`` / ``DEC_OFFSET`` and ``ROTANGLE`` follow the source
+    code of the ESO MUSE pipeline and pymusepipe, but are not yet verified on
+    combined data. TODO: document the verification.

@@ -243,9 +243,12 @@ def prepare_frames(
         "reference" and "exposure" (2D arrays of the same shape), "wcs" (WCS
         of the common frame, used for the sky offsets), "hdul" (of the
         exposure, for the header entries of the output table),
-        "flux_reference" (None without `ref_filter`) and "grid_angle" (rotation
+        "flux_reference" (None without `ref_filter`), "grid_angle" (rotation
         of the common frame against the first exposure, degrees, for the
-        north-up display of the QA plot).
+        north-up display of the QA plot), and "centre" and "pivot" ((x, y)
+        rotation centre of the alignment and pointing position of the
+        exposure on the common frame, for the output table convention, see
+        ``geometry.alignment_to_table_offsets``).
     """
 
     from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
@@ -253,6 +256,7 @@ def prepare_frames(
         reproject_dithers,
         remove_nan_edges_dithers,
         reproject_image_to_target_wcs,
+        pointing_pixel,
     )
 
     arrays = []
@@ -269,6 +273,8 @@ def prepare_frames(
 
         arrays.append(read[0])
         wcs_set.append(wcs)
+        if k == index:
+            exposure_wcs = wcs
         if k == 0:
             first_header = read[1][0].header
         if k == index:
@@ -288,6 +294,12 @@ def prepare_frames(
     )
 
     original_shape = arrays[0].shape
+
+    # rotation centre of the alignment and pointing position of the exposure
+    # on the common frame, for the output table convention (the centre is the
+    # same after the symmetric crop)
+    centre = ((original_shape[1] - 1) / 2.0, (original_shape[0] - 1) / 2.0)
+    pivot = pointing_pixel(wcs_set[index], exposure_wcs)
 
     arrays, edge_cut_value = remove_nan_edges_dithers(arrays, logger=logger)
 
@@ -358,13 +370,25 @@ def prepare_frames(
         hdul=hdul,
         flux_reference=flux_reference,
         grid_angle=grid_angle,
+        centre=centre,
+        pivot=pivot,
     )
 
 
-def _row_to_pixels(table, row, wcs):
-    """(tx, ty, rot) of a row of the output table in pixels of `wcs`, or None if it has no result."""
+def _row_to_pixels(table, row, wcs, centre, pivot):
+    """
+    (tx, ty, rot) of a row of the output table in pixels of `wcs` (internal
+    convention, rotation about `centre`), or None if it has no result. Tables
+    in the ESO MUSE pipeline convention are converted with the pointing
+    position `pivot` (``geometry.table_offsets_to_alignment``), older tables
+    (no OFFCONV keyword) with the old convention.
+    """
 
-    from muse_astrometric_registration.geometry import sky_translation_to_detector_translation
+    from muse_astrometric_registration.IO import has_muse_offset_convention
+    from muse_astrometric_registration.geometry import (
+        sky_translation_to_detector_translation,
+        table_offsets_to_alignment,
+    )
 
     dRA, dDEC, rot = (
         float(table["RA_OFFSET"][row]),
@@ -375,12 +399,17 @@ def _row_to_pixels(table, row, wcs):
     if not np.all(np.isfinite([dRA, dDEC, rot])):
         return None
 
+    if has_muse_offset_convention(table):
+        return table_offsets_to_alignment(wcs, dRA, dDEC, rot, centre, pivot)
+
     tx, ty = sky_translation_to_detector_translation(wcs, dRA, dDEC)
 
     return tx, ty, rot
 
 
-def initial_guess(table, table_name, row, pointing_rows, wcs, guess=None, logger=None):
+def initial_guess(
+    table, table_name, row, pointing_rows, wcs, centre, pivot, guess=None, logger=None
+):
     """
     Initial guess (tx, ty, rot) for the manual alignment, see the module
     docstring for the order of the sources.
@@ -402,6 +431,12 @@ def initial_guess(table, table_name, row, pointing_rows, wcs, guess=None, logger
     wcs : astropy.wcs.WCS
         WCS of the common frame of the pointing.
 
+    centre, pivot : tuple
+        (x, y) rotation centre of the alignment and pointing position of the
+        exposure on the common frame (``prepare_frames``). The rows of the
+        other exposures are converted with the same pointing position (a
+        rough guess only).
+
     guess : tuple, optional
         (tx, ty, rot) given by the user, used if not None.
 
@@ -414,7 +449,7 @@ def initial_guess(table, table_name, row, pointing_rows, wcs, guess=None, logger
         return tuple(float(v) for v in guess), "given on the command line"
 
     if row is not None:
-        values = _row_to_pixels(table, row, wcs)
+        values = _row_to_pixels(table, row, wcs, centre, pivot)
         if values is not None:
             method = (
                 str(table[METHOD_COLUMN][row]).strip()
@@ -423,7 +458,9 @@ def initial_guess(table, table_name, row, pointing_rows, wcs, guess=None, logger
             )
             return values, f"{table_name} output table ({method})"
 
-    others = [_row_to_pixels(table, r, wcs) for r in pointing_rows if r != row]
+    others = [
+        _row_to_pixels(table, r, wcs, centre, pivot) for r in pointing_rows if r != row
+    ]
     others = [values for values in others if values is not None]
 
     if others:
@@ -626,23 +663,35 @@ def save_alignment(
         FLUX_COLUMNS,
         QUALITY_COLUMNS,
         QA_EXTENSION,
+        has_muse_offset_convention,
     )
     from muse_astrometric_registration.flux import fit_flux_normalisation, shift_image_with_nans
     from muse_astrometric_registration.geometry import (
-        detector_translation_to_sky_translation,
-        detector_errors_to_sky_errors,
+        alignment_to_table_offsets,
+        table_offset_errors,
     )
     from muse_astrometric_registration.methods import NoAlignment
 
     wcs = prepared["wcs"]
 
-    dRA, dDEC = detector_translation_to_sky_translation(
-        wcs, state["tx"], state["ty"], logger=logger
+    # output table convention (ESO MUSE pipeline / pymusepipe), as the pipeline
+    dRA, dDEC, rotangle = alignment_to_table_offsets(
+        wcs,
+        state["tx"],
+        state["ty"],
+        state["rot"],
+        prepared["centre"],
+        prepared["pivot"],
     )
 
     if np.isfinite(state["tx_error"]) and np.isfinite(state["ty_error"]):
-        dRA_sigma, dDEC_sigma = detector_errors_to_sky_errors(
-            wcs, state["tx_error"], state["ty_error"]
+        dRA_sigma, dDEC_sigma = table_offset_errors(
+            wcs,
+            state["tx_error"],
+            state["ty_error"],
+            state["rot_error"] if np.isfinite(state["rot_error"]) else 0.0,
+            prepared["centre"],
+            prepared["pivot"],
         )
     else:
         dRA_sigma = dDEC_sigma = np.nan
@@ -652,7 +701,7 @@ def save_alignment(
         RA_OFFSET_ERROR=dRA_sigma,
         DEC_OFFSET=dDEC,
         DEC_OFFSET_ERROR=dDEC_sigma,
-        ROTANGLE=state["rot"],
+        ROTANGLE=rotangle,
         ROTATION_ERROR=state["rot_error"],
     )
 
@@ -697,7 +746,7 @@ def save_alignment(
         dRA_sigma,
         dDEC,
         dDEC_sigma,
-        state["rot"],
+        rotangle,
         state["rot_error"],
         output_table_entries=header_entries,
         logger=logger,
@@ -716,14 +765,24 @@ def save_alignment(
     #    results are kept if the table matches the run
     written = [f"Manual_{obs_name}_alignment_output_table.fits"]
 
-    if row is not None:
+    if row is not None and not has_muse_offset_convention(table):
+        if logger:
+            logger.warning(
+                f"The {table_name} output table was written before the change to "
+                f"the ESO MUSE pipeline convention (no OFFCONV = 'MUSE' keyword): "
+                f"the new result is not merged into it, only "
+                f"{written[0]} is written. Rerun the pipeline to get a table in "
+                f"the new convention."
+            )
+
+    elif row is not None:
 
         merged_file = manual_dir / f"{MANUAL_METHOD_NAME}_alignment_output_table.fits"
 
         merged = None
         if merged_file.exists():
             previous = Table.read(merged_file, mask_invalid=False)
-            if len(previous) == len(table) and all(
+            if has_muse_offset_convention(previous) and len(previous) == len(table) and all(
                 str(a).strip() == str(b).strip()
                 for a, b in zip(previous["DATE_OBS"], table["DATE_OBS"])
             ):
@@ -784,7 +843,8 @@ def save_alignment(
         logger.info(
             f"Saved the {state['method']} alignment of {obs_name}: tx = "
             f"{state['tx']:.3f}, ty = {state['ty']:.3f}, rot = {state['rot']:.4f} "
-            f"(RA_OFFSET {dRA * 3600:.4f} arcsec, DEC_OFFSET {dDEC * 3600:.4f} arcsec) "
+            f"(RA_OFFSET {dRA * 3600:.4f} arcsec, DEC_OFFSET {dDEC * 3600:.4f} arcsec, "
+            f"ROTANGLE {rotangle:.4f} deg, ESO MUSE pipeline convention) "
             f"to {manual_dir}"
         )
 
@@ -1401,7 +1461,11 @@ def main():
     from astropy.io import fits
 
     from muse_astrometric_registration.logger import get_logger, log_run_environment
-    from muse_astrometric_registration.IO import OUTPUT_TABLE_ENTRIES, FLUX_COLUMNS
+    from muse_astrometric_registration.IO import (
+        OUTPUT_TABLE_ENTRIES,
+        FLUX_COLUMNS,
+        has_muse_offset_convention,
+    )
 
     manual_dir = pathlib.Path(args.output_dir) / MANUAL_DIR
     manual_dir.mkdir(parents=True, exist_ok=True)
@@ -1450,6 +1514,13 @@ def main():
     table_name, table = find_results_table(
         args.output_dir, table_name=args.table, logger=logger
     )
+
+    if not has_muse_offset_convention(table):
+        logger.warning(
+            f"The {table_name} output table has no OFFCONV = 'MUSE' keyword: it was "
+            f"written before the change to the ESO MUSE pipeline convention, its "
+            f"offsets are read in the old convention."
+        )
 
     # the exposures of the pointing, as in the pipeline
     pointing, index, config_row = (None, None, None)
@@ -1536,6 +1607,8 @@ def main():
         row,
         pointing_rows,
         prepared["wcs"],
+        prepared["centre"],
+        prepared["pivot"],
         guess=args.guess,
         logger=logger,
     )

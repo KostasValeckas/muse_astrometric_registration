@@ -8,13 +8,19 @@ for pymusepipe:
 - optionally, RA_OFFSET, DEC_OFFSET and ROTANGLE are negated (--negate_ra,
   --negate_dec, --negate_rot, each on its own).
 
+Tables with OFFCONV = 'MUSE' in the header are already in the convention of the
+ESO MUSE pipeline and pymusepipe (see docs/output.rst), so they need no sign
+flips; the flags are for tests and for tables written before (no OFFCONV). A
+table with negated values loses the OFFCONV keyword (it is no longer in that
+convention).
+
 What was done is written to the header of the new table (NEG_RA, NEG_DEC,
 NEG_ROT, DATASET, NDROPPED). The input table is not changed.
 
 Example::
 
     python dev/convert_hybrid_table.py results/NGC0628/Hybrid_alignment_output_table.fits \\
-        --dataset_obs --negate_ra --negate_dec --negate_rot
+        --dataset_obs
 """
 
 import argparse
@@ -85,6 +91,10 @@ def convert_table(
         if flag:
             new_table[column] = -np.asarray(new_table[column], dtype=np.float64)
 
+    # negated values are no longer in the ESO MUSE pipeline convention
+    if negate_ra or negate_dec or negate_rot:
+        new_table.meta.pop("OFFCONV", None)
+
     # what was done, for whoever reads the table later
     new_table.meta["NEG_RA"] = bool(negate_ra)
     new_table.meta["NEG_DEC"] = bool(negate_dec)
@@ -151,6 +161,14 @@ if __name__ == "__main__":
         raise ValueError("The output table would overwrite the input table.")
 
     table = Table.read(args.input_table, mask_invalid=False)
+
+    if str(table.meta.get("OFFCONV", "")).strip() == "MUSE" and (
+        args.negate_ra or args.negate_dec or args.negate_rot
+    ):
+        print(
+            "WARNING: the table is already in the ESO MUSE pipeline / pymusepipe "
+            "convention (OFFCONV = 'MUSE'); the negated values are not."
+        )
 
     new_table, dropped = convert_table(
         table,

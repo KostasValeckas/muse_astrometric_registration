@@ -26,6 +26,7 @@ from muse_astrometric_registration.IO import (
     write_final_results,
     save_QA_plot,
     QA_EXTENSION,
+    has_muse_offset_convention,
 )
 from muse_astrometric_registration.flux import (
     DEFAULT_REFERENCE_FILTER,
@@ -51,11 +52,16 @@ from muse_astrometric_registration.geometry import (
     reproject_dithers,
     remove_nan_edges_dithers,
     NorthUpDisplay,
+    pointing_pixel,
+    alignment_to_table_offsets,
+    table_offsets_to_alignment,
+    table_offset_errors,
 )
 
 from astropy.table import Table
 
 from muse_astrometric_registration.stats import masked_ncc
+from muse_astrometric_registration.mosaic import plot_mosaic_difference
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -631,6 +637,7 @@ class AlignmentPipeline:
         ref_unit=None,
         rotate_grid=False,
         n_cores=1,
+        mosaic_QA=True,
     ):
         """
         Initialize the AlignmentPipeline.
@@ -700,6 +707,11 @@ class AlignmentPipeline:
                 uses one core (the thread pools of numpy / scipy are limited
                 to one thread, `logger.limit_cores`). The results are the same
                 as with 1 (default, no worker processes).
+            mosaic_QA (bool): If True (default), make the mosaic QA of the
+                whole observation after the output table is written
+                (``mosaic.plot_mosaic_difference``, in the science QA
+                directory). The hybrid run turns it off for its methods and
+                makes it for the hybrid table.
         """
 
         if dither_mode not in ("full", "targeted"):
@@ -754,6 +766,7 @@ class AlignmentPipeline:
         self.ref_filter = ref_filter
         self.ref_unit = ref_unit
         self.n_cores = int(n_cores)
+        self.mosaic_QA = mosaic_QA
 
         # flux normalisation of every exposure with a result, per (pointing,
         # dither): (FLUX_SCALE, BACKGROUND), NaN if the fit is not usable
@@ -788,6 +801,11 @@ class AlignmentPipeline:
         # result, per (pointing, dither); for a composed result the largest
         # round trip of the measurements it is built from
         self.science_roundtrips = {}
+
+        # (rotation centre, pointing position) (x, y) on the common grid of
+        # every exposure, per (pointing, dither), for the output table
+        # convention (`geometry.alignment_to_table_offsets`)
+        self.science_pivots = {}
 
         # round-trip distance of every dither link, per pointing (n x n, NaN
         # where not measured in both directions)
@@ -884,6 +902,13 @@ class AlignmentPipeline:
                 )
                 table = None
 
+            elif not has_muse_offset_convention(table):
+                self.logger.warning(
+                    f"Output table {filename} has no OFFCONV = 'MUSE' keyword: it "
+                    f"was written before the change to the ESO MUSE pipeline "
+                    f"convention, its offsets are read in the old convention."
+                )
+
         self._guess_cache[key] = table
 
         return table
@@ -972,8 +997,16 @@ class AlignmentPipeline:
                 if not np.all(np.isfinite([dRA, dDEC, rot])):
                     continue
 
-                # the output table is always in the reference -> dither convention
-                tx, ty = sky_translation_to_detector_translation(wcs, dRA, dDEC)
+                if has_muse_offset_convention(table):
+                    # ESO MUSE pipeline convention, back to the internal one
+                    centre, pivot = self.science_pivots[(pointing, i)]
+                    tx, ty, rot = table_offsets_to_alignment(
+                        wcs, dRA, dDEC, rot, centre, pivot
+                    )
+                else:
+                    # table written before the convention change: offsets to
+                    # add to CRVAL, rotation about the frame centre
+                    tx, ty = sky_translation_to_detector_translation(wcs, dRA, dDEC)
 
                 if kind == "science_reverse":
                     # the inverse of a rotation about the centre is not (-tx, -ty, -rot)
@@ -3268,6 +3301,9 @@ class AlignmentPipeline:
 
                 self.aligner.QA_path = QA_dir_dithers
 
+                # the original WCS of the exposures (pointing positions)
+                exposure_wcs_list = list(dither_frame_wcs)
+
                 # bring dithers to the same WCS and shape using reprojection: the
                 # grid of dither 1, rotated to the field of view (DROT POSANG of
                 # dither 1) so its corners are not cropped away
@@ -3293,6 +3329,15 @@ class AlignmentPipeline:
                 # TODO we keep this and use it for reprojection in a bit of a hack
 
                 original_shape = dither_frame_arrays[0].shape
+
+                # rotation centre of the alignments and pointing position of
+                # every exposure on the common grid, for the output table
+                # convention (the centre is the same after the symmetric crop)
+                for i, exposure_wcs in enumerate(exposure_wcs_list):
+                    self.science_pivots[(pointing, i)] = (
+                        _image_centre(original_shape),
+                        pointing_pixel(dither_frame_wcs[i], exposure_wcs),
+                    )
 
                 # the uncropped frames, for the QA plots (`_register_uncropped`)
                 uncropped_dither_frames = list(dither_frame_arrays)
@@ -3564,7 +3609,7 @@ class AlignmentPipeline:
                             f"(status {success}). Writing None values."
                         )
 
-                        dRA = dRA_sigma = dDEC = dDEC_sigma = rotation_angle = (
+                        dRA = dRA_sigma = dDEC = dDEC_sigma = rotangle = (
                             rotation_error
                         ) = None
 
@@ -3593,16 +3638,36 @@ class AlignmentPipeline:
                                 + "), marked as SUBOPTIMAL in the output table."
                             )
 
-                        # convert offsets and offset errors from detector pixels to sky coordinates (degrees)
+                        # convert to the output table convention (ESO MUSE
+                        # pipeline / pymusepipe: sky offsets of the pointing
+                        # position to subtract, rotation about it, opposite
+                        # sign); the internal (tx, ty, rotation_angle) stay as
+                        # they are for the QA plots and the flux normalisation
+                        centre, pivot = self.science_pivots[(pointing, i)]
 
-                        dRA, dDEC = detector_translation_to_sky_translation(
-                            dither_frame_wcs[i], tx, ty, logger=self.logger
+                        dRA, dDEC, rotangle = alignment_to_table_offsets(
+                            dither_frame_wcs[i], tx, ty, rotation_angle, centre, pivot
                         )
 
                         # errors are propagated through the WCS Jacobian, not
                         # converted like a displacement (see the function)
-                        dRA_sigma, dDEC_sigma = detector_errors_to_sky_errors(
-                            dither_frame_wcs[i], tx_error, ty_error
+                        dRA_sigma, dDEC_sigma = table_offset_errors(
+                            dither_frame_wcs[i],
+                            tx_error,
+                            ty_error,
+                            rotation_error,
+                            centre,
+                            pivot,
+                        )
+
+                        self.logger.info(
+                            f"Pointing {pointing}, dither {i+1}: tx = {tx:.4f}, ty = "
+                            f"{ty:.4f}, rot = {rotation_angle:.4f} deg (rotation about "
+                            f"the frame centre) -> RA_OFFSET = {dRA * 3600:.4f} arcsec, "
+                            f"DEC_OFFSET = {dDEC * 3600:.4f} arcsec, ROTANGLE = "
+                            f"{rotangle:.4f} deg (ESO MUSE pipeline convention, "
+                            f"rotation about the pointing position at x = "
+                            f"{pivot[0]:.2f}, y = {pivot[1]:.2f})."
                         )
 
                         # flux normalisation with the final offsets
@@ -3661,7 +3726,7 @@ class AlignmentPipeline:
                         dRA_sigma,
                         dDEC,
                         dDEC_sigma,
-                        rotation_angle,
+                        rotangle,
                         rotation_error,
                         output_table_entries=self.output_table_entries.values(),
                         logger=self.logger,
@@ -3734,3 +3799,19 @@ class AlignmentPipeline:
         self._log_quality_summary(output_quality)
 
         self._log_run_summary(output_table)
+
+        # the whole observation before / after the alignment (a failure only
+        # costs the plot)
+        if self.mosaic_QA:
+            self._QA_plot_safely(
+                "the mosaic QA of the whole observation",
+                plot_mosaic_difference,
+                pathlib.Path(self.output_dir)
+                / f"{self.aligner.name}_alignment_output_table.fits",
+                self.config_dict,
+                self.input_dir,
+                self.reference_file,
+                QA_dir_science,
+                self.aligner.name,
+                logger=self.logger,
+            )

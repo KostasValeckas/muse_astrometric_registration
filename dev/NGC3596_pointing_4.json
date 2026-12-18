@@ -1,0 +1,31 @@
+{
+    "4": [
+        [
+            1,
+            "2022-03-29T02:42:30.549",
+            "IMAGE_FOV_prealign_OB004_WFI_BB_2022-03-29T02:42:11_0001.fits"
+        ],
+        [
+            2,
+            "2022-03-29T02:56:42.723",
+            "IMAGE_FOV_prealign_OB004_WFI_BB_2022-03-29T02:42:11_0002.fits"
+        ],
+        [
+            3,
+            "2022-03-29T03:07:25.129",
+            "IMAGE_FOV_prealign_OB004_WFI_BB_2022-03-29T02:42:11_0003.fits"
+        ],
+        [
+            4,
+            "2022-03-29T03:21:37.282",
+            "IMAGE_FOV_prealign_OB004_WFI_BB_2022-03-29T02:42:11_0004.fits"
+        ]
+    ],
+    "headers": {
+        "date_keyword": "DATE-OBS",
+        "mjd_keyword": "MJD-OBS",
+        "tpl_start_keyword": "HIERARCH ESO TPL START",
+        "exp_keyword": "HIERARCH MUSEPIPE_IEXPO",
+        "pointing_keyword": "HIERARCH MUSEPIPE_DATASET"
+    }
+}

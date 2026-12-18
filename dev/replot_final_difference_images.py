@@ -111,6 +111,12 @@ def prepare_pointing(
         (exposures, reference, edge): the exposures and the reference on the
         whole common grid, before the NaN edges are cut, and the cut (px per
         side), so the QA plots can show the whole frames (as in the pipeline).
+
+    pivots : tuple
+        (centre, pointing positions): the (x, y) rotation centre of the
+        alignments and the pointing position of every exposure on the common
+        frame, to convert the offsets of the table
+        (``geometry.table_offsets_to_alignment``).
     """
 
     from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
@@ -118,6 +124,7 @@ def prepare_pointing(
         reproject_dithers,
         remove_nan_edges_dithers,
         reproject_image_to_target_wcs,
+        pointing_pixel,
     )
     from muse_astrometric_registration.flux import pixel_area_factor
 
@@ -137,6 +144,9 @@ def prepare_pointing(
         if first_header is None:
             first_header = read[1][0].header
 
+    # the original WCS of the exposures (pointing positions)
+    exposure_wcs_list = list(wcs_set)
+
     arrays, wcs_set, grid_angle = reproject_dithers(
         arrays,
         wcs_set,
@@ -149,6 +159,13 @@ def prepare_pointing(
 
     original_shape = arrays[0].shape
     uncropped_arrays = list(arrays)
+
+    # rotation centre (the same after the symmetric crop) and pointing positions
+    centre = ((original_shape[1] - 1) / 2.0, (original_shape[0] - 1) / 2.0)
+    pivots = [
+        pointing_pixel(wcs_set[i], exposure_wcs)
+        for i, exposure_wcs in enumerate(exposure_wcs_list)
+    ]
 
     arrays, edge_cut_value = remove_nan_edges_dithers(arrays, logger=logger)
 
@@ -170,6 +187,7 @@ def prepare_pointing(
         wcs_set[0],
         grid_angle,
         (uncropped_arrays, uncropped_reference, edge_cut_value),
+        (centre, pivots),
     )
 
 
@@ -263,8 +281,15 @@ if __name__ == "__main__":
     from astropy.table import Table
 
     from muse_astrometric_registration.logger import get_logger, log_run_environment, format_elapsed
-    from muse_astrometric_registration.IO import read_fits_image, extract_image_wcs
-    from muse_astrometric_registration.geometry import sky_translation_to_detector_translation
+    from muse_astrometric_registration.IO import (
+        read_fits_image,
+        extract_image_wcs,
+        has_muse_offset_convention,
+    )
+    from muse_astrometric_registration.geometry import (
+        sky_translation_to_detector_translation,
+        table_offsets_to_alignment,
+    )
     from muse_astrometric_registration.flux import (
         reference_conversion_factor,
         fit_flux_normalisation,
@@ -301,6 +326,13 @@ if __name__ == "__main__":
         pathlib.Path(args.output_dir) / f"{args.table}_alignment_output_table.fits"
     )
     table = Table.read(table_file, mask_invalid=False)
+
+    if not has_muse_offset_convention(table):
+        logger.warning(
+            f"{table_file} has no OFFCONV = 'MUSE' keyword: it was written before "
+            f"the change to the ESO MUSE pipeline convention, its offsets are read "
+            f"in the old convention."
+        )
 
     logger.info(f"Replotting the final difference images of {table_file}")
     logger.info(f"Configuration: {args.config_file}")
@@ -383,7 +415,7 @@ if __name__ == "__main__":
         # the others
         try:
             files = [os.path.join(input_dir, exposure[2]) for exposure in exposures]
-            arrays, reference, wcs, grid_angle, uncropped = prepare_pointing(
+            arrays, reference, wcs, grid_angle, uncropped, pivots = prepare_pointing(
                 files,
                 reference_data,
                 reference_wcs,
@@ -447,10 +479,22 @@ if __name__ == "__main__":
                         f"configuration."
                     )
 
-                tx, ty = sky_translation_to_detector_translation(
-                    wcs, float(table["RA_OFFSET"][r]), float(table["DEC_OFFSET"][r])
-                )
-                rotation_angle = float(table["ROTANGLE"][r])
+                if has_muse_offset_convention(table):
+                    # ESO MUSE pipeline convention, back to the internal one
+                    tx, ty, rotation_angle = table_offsets_to_alignment(
+                        wcs,
+                        float(table["RA_OFFSET"][r]),
+                        float(table["DEC_OFFSET"][r]),
+                        float(table["ROTANGLE"][r]),
+                        pivots[0],
+                        pivots[1][i],
+                    )
+                else:
+                    # table written before the convention change
+                    tx, ty = sky_translation_to_detector_translation(
+                        wcs, float(table["RA_OFFSET"][r]), float(table["DEC_OFFSET"][r])
+                    )
+                    rotation_angle = float(table["ROTANGLE"][r])
 
                 flux_scale[r], background[r] = fit_flux_normalisation(
                     shift_image_with_nans(arrays[i], tx, ty, rotation_angle),
