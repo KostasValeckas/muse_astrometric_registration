@@ -195,12 +195,32 @@ def log_run_environment(logger):
         except Exception:
             return None
 
-    commit = _git("log", "-1", "--format=%h %cd %s", "--date=iso")
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-    changes = _git("status", "--porcelain", "--untracked-files=no")
+    # only a git checkout of this repository counts (its root holds the
+    # package): an installed copy (pip, site-packages) can lie inside an
+    # unrelated repository, e.g. a virtual environment in a project directory
+    toplevel = _git("rev-parse", "--show-toplevel")
+    in_checkout = toplevel is not None and Path(toplevel).resolve() == repo_dir.parent
+
+    commit = branch = changes = None
+    if in_checkout:
+        commit = _git("log", "-1", "--format=%h %cd %s", "--date=iso")
+        branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+        changes = _git("status", "--porcelain", "--untracked-files=no")
 
     if commit is None:
-        logger.warning(f"Code version: unknown (no git repository at {repo_dir}).")
+        # installed package (e.g. from PyPI): its version is the code version
+        try:
+            from importlib.metadata import version as _version
+
+            logger.info(
+                f"Code version: musealign {_version('musealign')} (installed "
+                f"package, not a git checkout), from {repo_dir}"
+            )
+        except Exception:
+            logger.warning(
+                f"Code version: unknown (no git checkout and no installed package "
+                f"at {repo_dir})."
+            )
     else:
         logger.info(f"Code version: {commit} (branch {branch}), from {repo_dir}")
         if changes:

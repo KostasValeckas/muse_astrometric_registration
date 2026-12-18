@@ -103,6 +103,27 @@ pipeline, only when the output table is written
 (``geometry.alignment_to_table_offsets``); tables read back (initial guesses, manual
 alignment) are converted back with ``geometry.table_offsets_to_alignment``.
 
+Releasing
+---------
+
+The package is published on PyPI as ``musealign`` by the GitHub workflow
+``.github/workflows/publish_to_pypi.yaml`` (trusted publishing, no API token):
+
+* Every push and pull request builds the wheel and the source archive, checks
+  them (``twine check``) and tests the wheel in a clean environment (import test,
+  the three commands). Nothing is published.
+* **Dry run:** *Actions* → *Publish to PyPI* → *Run workflow*, with *testpypi*
+  ticked, publishes the build of the chosen branch to TestPyPI (a version that is
+  already there is skipped).
+* **Release:** set ``version`` in ``setup.cfg``, commit and push, then push the tag
+  ``v<version>`` (e.g. ``git tag v0.1.0 && git push origin v0.1.0``). The workflow
+  checks that the tag matches ``setup.cfg``, publishes to PyPI and makes a signed
+  GitHub release. A version can only be published once.
+
+The wheel and the source archive only contain the package (``musealign/``); the
+``dev/`` directory (including the worked example data), ``docs/`` and the run
+outputs are not part of it.
+
 AI-driven development
 ---------------------
 

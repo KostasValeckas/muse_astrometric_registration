@@ -93,6 +93,9 @@ Modules (in `musealign/`):
   - `stripe_orientation.py` - experiment: orientation of the MUSE slicer pattern
     from the residual stripes in the difference images. Not part of the pipeline.
 - `docs/` - Sphinx documentation; `docs/pictures/` holds its figures.
+- `.github/workflows/publish_to_pypi.yaml` - builds and tests the wheel on every
+  push / PR; publishes to PyPI on a `v<version>` tag (must match `setup.cfg`),
+  to TestPyPI on a manual run. See `docs/develop.rst` (Releasing).
 - `tests/` - only an import smoke test (`pytest tests`, against the installed
   package).
 
@@ -120,7 +123,8 @@ musealign-single CONFIG.json REFERENCE.fits --input_dir DIR --output_dir OUT --m
   ~0.2 px of OpticalFlow / PointSources) are in `docs/worked_example.rst`.
 - Before analysing any results, check the `Code version:` line at the top of the
   log: results from a stale checkout look plausible but are not from the current
-  code.
+  code. A pip-installed copy (no git checkout) logs the package version
+  instead (`logger.log_run_environment`).
 - Write run outputs outside the repository (they are large and not tracked).
 - Docs: `pip install -r docs/requirements.txt`, then
   `sphinx-build -b html docs <out_dir>`. The build should have no warnings. Pages
