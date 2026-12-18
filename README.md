@@ -6,7 +6,7 @@
 > change. See the [known limitations](https://musealign.readthedocs.io/en/latest/known_limitations.html).
 
 musealign is a Python pipeline for the astrometric registration
-of astronomical images, currently configured for MUSE frames. Every exposure is
+of astronomical images obtained with MUSE. Every exposure is
 aligned to a reference image, and the result is an output table with RA / Dec
 offsets, rotation angles (and optionally flux normalisations) per exposure, together
 with quality-assessment (QA) plots for every alignment.
